@@ -44,7 +44,7 @@ service cloud.firestore {
 
     function isValidExpense(data, uid) {
       return data.keys().hasAll(['uid', 'date', 'item', 'amountPaise', 'category', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'date', 'item', 'amountPaise', 'amountNote', 'category', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'date', 'item', 'amountPaise', 'amountNote', 'note', 'category', 'createdAt', 'updatedAt']) &&
         data.uid is string &&
         isValidId(data.uid) &&
         data.uid == uid &&
@@ -59,6 +59,7 @@ service cloud.firestore {
         data.amountPaise >= 1 &&
         data.amountPaise <= 100000000 &&
         (!('amountNote' in data) || (data.amountNote is string && data.amountNote.size() <= 60)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 100)) &&
         isValidCategory(data.category) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -135,7 +136,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'amountNote', 'note', 'category', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'amountNote', 'category', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'note', 'category', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'category', 'updatedAt'])
         );
 

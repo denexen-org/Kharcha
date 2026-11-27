@@ -29,6 +29,7 @@ interface TodayPageProps {
   onRetrySync: () => void;
   onDateChange: (date: string) => void;
   onAddExpense: (parsed: ParsedExpenseSuccess) => void;
+  onOpenManualAdd: (options?: { initialItem?: string; focusField?: 'item' | 'amount' }) => void;
   onSelectFavorite: (favorite: FavoriteItem) => void;
   onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (expense: Expense) => void;
@@ -50,6 +51,7 @@ export function TodayPage({
   onRetrySync,
   onDateChange,
   onAddExpense,
+  onOpenManualAdd,
   onSelectFavorite,
   onEditExpense,
   onDeleteExpense,
@@ -84,6 +86,7 @@ export function TodayPage({
           learnedCategories={learnedCategories}
           onDateChange={onDateChange}
           onAddExpense={onAddExpense}
+          onOpenManualAdd={onOpenManualAdd}
         />
 
         <FavoriteChips

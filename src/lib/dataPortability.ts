@@ -3,6 +3,7 @@ import {
   MAX_CATEGORIES,
   MAX_CATEGORY_NAME_LENGTH,
   MAX_FAVORITES,
+  MAX_NOTE_LENGTH,
   type CategoryConfig,
   type CategoryRule,
   type Expense,
@@ -32,6 +33,7 @@ export interface KharchaBackupExpense {
   item: string;
   amountPaise: number;
   amountNote?: string;
+  note?: string;
   category: string;
   createdAt?: string;
   updatedAt?: string;
@@ -127,6 +129,7 @@ export function buildBackupPayload(
       item: expense.item,
       amountPaise: expense.amountPaise,
       ...(expense.amountNote ? { amountNote: expense.amountNote } : {}),
+      ...(expense.note ? { note: expense.note } : {}),
       category: expense.category,
       createdAt: expense.createdAt,
       updatedAt: expense.updatedAt,
@@ -325,12 +328,18 @@ export function parseBackupJson(rawText: string, todayIst?: string): ParseBackup
         ? Array.from(exp.amountNote.trim()).slice(0, 60).join('')
         : undefined;
 
+    const note =
+      typeof exp.note === 'string' && exp.note.trim().length > 0
+        ? Array.from(exp.note.trim()).slice(0, MAX_NOTE_LENGTH).join('')
+        : undefined;
+
     expenses.push({
       id,
       date,
       item,
       amountPaise,
       ...(amountNote ? { amountNote } : {}),
+      ...(note ? { note } : {}),
       category,
       createdAt: typeof exp.createdAt === 'string' ? exp.createdAt : undefined,
       updatedAt: typeof exp.updatedAt === 'string' ? exp.updatedAt : undefined,

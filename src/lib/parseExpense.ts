@@ -129,14 +129,26 @@ interface AmountEvalError {
 }
 
 /**
- * Evaluates a simple +/- rupee expression (e.g. "10", "7+7", "14 + 10", "50-10", "149.50").
- * Supports only + and -, ignores spaces, ₹, commas, and trailing full stops.
+ * Strips standalone or attached currency markers (₹, rs, rs., inr) around numbers in an amount expression.
  */
-export function evaluatePlusMinusExpression(rawExpression: string): AmountEvalSuccess | AmountEvalError {
-  const cleaned = rawExpression
+function stripCurrencyMarkers(rawExpression: string): string {
+  return rawExpression
     .trim()
     .replace(/\.+$/, '')
+    .replace(/(?:^|[\s+-])(?:rs\.?|inr)(?=\s*\d|\s*$)/gi, (match) => {
+      const first = match[0];
+      return first === '+' || first === '-' ? first : '';
+    })
+    .replace(/(?<=\d)\s*(?:rs\.?|inr)\b\.?/gi, '')
     .replace(/[₹,\s]+/g, '');
+}
+
+/**
+ * Evaluates a simple +/- rupee expression (e.g. "10", "7+7", "14 + 10", "50-10", "₹15", "rs. 15", "15rs", "149.50").
+ * Supports only + and -, ignores spaces, ₹/Rs/INR markers, commas, and trailing full stops.
+ */
+export function evaluatePlusMinusExpression(rawExpression: string): AmountEvalSuccess | AmountEvalError {
+  const cleaned = stripCurrencyMarkers(rawExpression);
 
   if (!cleaned) {
     return { ok: false, reason: 'invalid-amount' };
@@ -209,14 +221,69 @@ export function evaluatePlusMinusExpression(rawExpression: string): AmountEvalSu
   };
 }
 
+function isCurrencyWord(token: string): boolean {
+  return /^(?:₹|rs\.?|inr)$/i.test(token.trim());
+}
+
 function looksLikeNumericChunk(token: string): boolean {
-  const stripped = token.replace(/\.+$/, '').replace(/[₹,]/g, '');
+  const stripped = token
+    .trim()
+    .replace(/\.+$/, '')
+    .replace(/^(?:₹|rs\.?|inr)/i, '')
+    .replace(/(?:₹|rs\.?|inr)\.?$/i, '')
+    .replace(/[₹,]/g, '');
   if (!stripped) return false;
   return /\d/.test(stripped) && /^[0-9.+\-*/()]+$/.test(stripped);
 }
 
 function isOperatorToken(token: string): boolean {
   return token === '+' || token === '-';
+}
+
+/**
+ * Finds an explicit separator between item and amount:
+ * - '=' (last occurrence)
+ * - ':' (last occurrence)
+ * - ' - ' / ' – ' / ' — ' (spaced dash where the left side does NOT end with a number,
+ *   so "tea - 15" splits as item="tea", amount="15", while "milk 50 - 10" stays a subtraction sum
+ *   and "tea -5" stays a negative amount rejection).
+ */
+function splitByExplicitSeparator(cleaned: string): { itemRaw: string; amountRaw: string } | null {
+  const eqIndex = cleaned.lastIndexOf('=');
+  if (eqIndex !== -1) {
+    return {
+      itemRaw: cleaned.slice(0, eqIndex).trim(),
+      amountRaw: cleaned.slice(eqIndex + 1).trim(),
+    };
+  }
+
+  const colonIndex = cleaned.lastIndexOf(':');
+  if (colonIndex !== -1) {
+    return {
+      itemRaw: cleaned.slice(0, colonIndex).trim(),
+      amountRaw: cleaned.slice(colonIndex + 1).trim(),
+    };
+  }
+
+  const spacedDashRe = /\s+[-–—]\s+/g;
+  let lastMatch: RegExpExecArray | null = null;
+  let match: RegExpExecArray | null = spacedDashRe.exec(cleaned);
+  while (match !== null) {
+    lastMatch = match;
+    match = spacedDashRe.exec(cleaned);
+  }
+
+  if (lastMatch && lastMatch.index > 0) {
+    const left = cleaned.slice(0, lastMatch.index).trim();
+    const right = cleaned.slice(lastMatch.index + lastMatch[0].length).trim();
+    const leftTokens = left.split(/\s+/);
+    const lastLeftToken = leftTokens[leftTokens.length - 1] ?? '';
+    if (!looksLikeNumericChunk(lastLeftToken) && !isCurrencyWord(lastLeftToken)) {
+      return { itemRaw: left, amountRaw: right };
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -242,10 +309,10 @@ export function parseExpense(
     let itemRaw = '';
     let amountRaw = '';
 
-    const eqIndex = cleaned.lastIndexOf('=');
-    if (eqIndex !== -1) {
-      itemRaw = cleaned.slice(0, eqIndex).trim();
-      amountRaw = cleaned.slice(eqIndex + 1).trim();
+    const explicitSplit = splitByExplicitSeparator(cleaned);
+    if (explicitSplit) {
+      itemRaw = explicitSplit.itemRaw;
+      amountRaw = explicitSplit.amountRaw;
 
       if (!itemRaw && !amountRaw) {
         return {
@@ -269,9 +336,9 @@ export function parseExpense(
         };
       }
     } else {
-      // Check if the entire string is a pure numeric/expression attempt with no item name (e.g. "10", "14+10", "-5")
+      // Check if the entire string is a pure numeric/expression attempt with no item name (e.g. "10", "15", "₹15", "14+10", "-5")
       const wholeEval = evaluatePlusMinusExpression(cleaned);
-      if (wholeEval.ok || wholeEval.reason === 'non-positive') {
+      if (wholeEval.ok || wholeEval.reason === 'non-positive' || wholeEval.reason === 'amount-too-large') {
         return {
           ok: false,
           reason: 'no-item',
@@ -279,24 +346,47 @@ export function parseExpense(
         };
       }
 
-      // Scan tokens from the right to separate trailing amount expression from item name
       const tokens = cleaned.split(/\s+/);
+
+      // 1. Scan tokens from the right (Item first, amount at end — e.g. "tea 15", "tea rs. 15", "tea 15rs", "bun maska and tea 65")
       let splitIndex = tokens.length;
+      let numericEndIndex = tokens.length;
 
-      if (splitIndex > 0 && looksLikeNumericChunk(tokens[splitIndex - 1])) {
-        splitIndex -= 1;
+      if (
+        numericEndIndex >= 2 &&
+        isCurrencyWord(tokens[numericEndIndex - 1]) &&
+        looksLikeNumericChunk(tokens[numericEndIndex - 2])
+      ) {
+        numericEndIndex -= 1;
+      }
 
-        // Continue walking left across "+ 14" / "- 10" / "14 +" pieces
+      if (numericEndIndex > 0 && looksLikeNumericChunk(tokens[numericEndIndex - 1])) {
+        splitIndex = numericEndIndex - 1;
+
+        // Continue walking left across "+ 14" / "- 10" / "14 +" / currency prefixes
         while (splitIndex > 0) {
           const prev = tokens[splitIndex - 1];
           const curr = tokens[splitIndex];
+
+          if (isCurrencyWord(prev)) {
+            splitIndex -= 1;
+            continue;
+          }
 
           if (isOperatorToken(prev)) {
             if (splitIndex - 2 >= 0 && looksLikeNumericChunk(tokens[splitIndex - 2])) {
               splitIndex -= 2;
               continue;
             }
-            // Unary leading +/- before a number (e.g. "milk - 5")
+            if (
+              splitIndex - 3 >= 0 &&
+              isCurrencyWord(tokens[splitIndex - 2]) &&
+              looksLikeNumericChunk(tokens[splitIndex - 3])
+            ) {
+              splitIndex -= 3;
+              continue;
+            }
+            // Unary leading +/- before a number (e.g. "milk - 5" or "- 5")
             splitIndex -= 1;
             break;
           }
@@ -317,24 +407,80 @@ export function parseExpense(
         }
       }
 
-      if (splitIndex === tokens.length) {
-        return {
-          ok: false,
-          reason: 'no-amount',
-          error: 'Please include an amount, like "milk 10" or "metro 14+10".',
-        };
-      }
-
-      if (splitIndex === 0) {
+      if (splitIndex > 0 && splitIndex < tokens.length) {
+        itemRaw = tokens.slice(0, splitIndex).join(' ').trim();
+        amountRaw = tokens.slice(splitIndex).join(' ').trim();
+      } else if (splitIndex === 0) {
         return {
           ok: false,
           reason: 'no-item',
           error: 'Please include an item name before the amount, like "milk 10".',
         };
-      }
+      } else {
+        // 2. Try leading amount (Amount first, item after — e.g. "15 tea", "₹15 tea", "rs. 15 tea", "15rs tea")
+        let leadIndex = 0;
+        if (tokens.length >= 2 && isCurrencyWord(tokens[0]) && looksLikeNumericChunk(tokens[1])) {
+          leadIndex = 1;
+        }
 
-      itemRaw = tokens.slice(0, splitIndex).join(' ').trim();
-      amountRaw = tokens.slice(splitIndex).join(' ').trim();
+        if (leadIndex < tokens.length && looksLikeNumericChunk(tokens[leadIndex])) {
+          let endIndex = leadIndex + 1;
+
+          while (endIndex < tokens.length) {
+            const next = tokens[endIndex];
+            const prev = tokens[endIndex - 1];
+
+            if (isCurrencyWord(next)) {
+              endIndex += 1;
+              continue;
+            }
+
+            if (isOperatorToken(next)) {
+              if (endIndex + 1 < tokens.length && looksLikeNumericChunk(tokens[endIndex + 1])) {
+                endIndex += 2;
+                continue;
+              }
+              if (
+                endIndex + 2 < tokens.length &&
+                isCurrencyWord(tokens[endIndex + 1]) &&
+                looksLikeNumericChunk(tokens[endIndex + 2])
+              ) {
+                endIndex += 3;
+                continue;
+              }
+            }
+
+            if (looksLikeNumericChunk(prev) && /[+-]$/.test(prev) && looksLikeNumericChunk(next)) {
+              endIndex += 1;
+              continue;
+            }
+
+            if (looksLikeNumericChunk(next) && /^[+-]/.test(next)) {
+              endIndex += 1;
+              continue;
+            }
+
+            break;
+          }
+
+          if (endIndex < tokens.length) {
+            amountRaw = tokens.slice(0, endIndex).join(' ').trim();
+            itemRaw = tokens.slice(endIndex).join(' ').trim();
+          } else {
+            return {
+              ok: false,
+              reason: 'no-item',
+              error: 'Please include an item name before the amount, like "milk 10".',
+            };
+          }
+        } else {
+          return {
+            ok: false,
+            reason: 'no-amount',
+            error: 'Please include an amount, like "milk 10" or "metro 14+10".',
+          };
+        }
+      }
     }
 
     const formattedItem = formatItemName(itemRaw);
@@ -562,6 +708,87 @@ export const PARSER_SELF_TEST_CASES: ParserSelfTestCase[] = [
     id: 'emoji-safe',
     input: '☕ 15',
     expected: { ok: true, item: '☕', amountPaise: 1500, category: 'Other' },
+  },
+  // Forgiving quick-add parser formats
+  {
+    id: 'forgiving-tea-space',
+    input: 'tea 15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-tea-equals',
+    input: 'tea = 15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-amount-first',
+    input: '15 tea',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-rupee-symbol-after',
+    input: 'tea ₹15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-rupee-symbol-first',
+    input: '₹15 tea',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-rs-space',
+    input: 'tea rs 15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-rs-dot-space',
+    input: 'tea rs. 15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-rs-suffix',
+    input: 'tea 15rs',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-dash-separator',
+    input: 'tea - 15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-colon-separator',
+    input: 'tea: 15',
+    expected: { ok: true, item: 'Tea', amountPaise: 1500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-metro-round-sum',
+    input: 'metro round 14+10',
+    expected: { ok: true, item: 'Metro round', amountPaise: 2400, category: 'Transport' },
+  },
+  {
+    id: 'forgiving-multi-word-item',
+    input: 'bun maska and tea 65',
+    expected: { ok: true, item: 'Bun maska and tea', amountPaise: 6500, category: 'Snacks & Drinks' },
+  },
+  {
+    id: 'forgiving-invalid-tea-only',
+    input: 'tea',
+    expected: { ok: false, reason: 'no-amount' },
+  },
+  {
+    id: 'forgiving-invalid-amount-only',
+    input: '15',
+    expected: { ok: false, reason: 'no-item' },
+  },
+  {
+    id: 'forgiving-invalid-tea-zero',
+    input: 'tea 0',
+    expected: { ok: false, reason: 'non-positive' },
+  },
+  {
+    id: 'forgiving-invalid-tea-negative',
+    input: 'tea -5',
+    expected: { ok: false, reason: 'non-positive' },
   },
 ];
 

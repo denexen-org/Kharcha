@@ -147,7 +147,11 @@ test('buildExpensesCsv outputs date,item,category,amount with pure numeric amoun
 });
 
 test('JSON backup and parseBackupJson round-trip preserves settings and expenses accurately', () => {
-  const backup = buildBackupPayload(SAMPLE_SETTINGS, SAMPLE_EXPENSES, '2026-11-27T10:00:00.000Z');
+  const expensesWithNote: Expense[] = [
+    { ...SAMPLE_EXPENSES[0], note: 'Morning packet from dairy' },
+    ...SAMPLE_EXPENSES.slice(1),
+  ];
+  const backup = buildBackupPayload(SAMPLE_SETTINGS, expensesWithNote, '2026-11-27T10:00:00.000Z');
   const serialized = JSON.stringify(backup, null, 2);
   const parsed = parseBackupJson(serialized);
 
@@ -159,6 +163,10 @@ test('JSON backup and parseBackupJson round-trip preserves settings and expenses
     assert.equal(parsed.backup.settings.favorites.length, 1);
     assert.equal(parsed.backup.settings.learnedCategories.poha, 'Mess & Meals');
     assert.equal(parsed.backup.expenses.length, 3);
+    assert.equal(
+      parsed.backup.expenses.find((expense) => expense.id === 'exp-1')?.note,
+      'Morning packet from dairy'
+    );
     assert.equal(parsed.totalPaise, 18_450);
     assert.equal(parsed.earliestDate, '2026-11-09');
     assert.equal(parsed.latestDate, '2026-11-10');

@@ -21,6 +21,7 @@ export type DefaultExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 export type ExpenseCategory = string;
 
 export const MAX_CATEGORY_NAME_LENGTH = 40;
+export const MAX_NOTE_LENGTH = 100;
 export const MAX_CATEGORIES = 40;
 export const MAX_FAVORITES = 30;
 
@@ -35,6 +36,7 @@ export interface Expense {
   item: string;
   amountPaise: number;
   amountNote?: string;
+  note?: string;
   category: ExpenseCategory;
   createdAt: string;
   updatedAt: string;

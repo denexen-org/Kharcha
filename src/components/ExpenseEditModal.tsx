@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
-import { type Expense, type ExpenseCategory } from '../types/models';
+import { MAX_NOTE_LENGTH, type Expense, type ExpenseCategory } from '../types/models';
 import {
   CONFIRM_THRESHOLD_PAISE,
   MAX_ITEM_LENGTH,
@@ -44,6 +44,7 @@ export function ExpenseEditModal({
   );
   const [dateInput, setDateInput] = useState(expense.date);
   const [categoryInput, setCategoryInput] = useState<ExpenseCategory>(expense.category);
+  const [noteInput, setNoteInput] = useState(expense.note ?? '');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingLargePatch, setPendingLargePatch] = useState<ExpenseEditPatch | null>(null);
 
@@ -95,10 +96,17 @@ export function ExpenseEditModal({
       return;
     }
 
+    const trimmedNote = noteInput.trim();
+    if (Array.from(trimmedNote).length > MAX_NOTE_LENGTH) {
+      setErrorMessage(`Keep notes under ${MAX_NOTE_LENGTH} characters.`);
+      return;
+    }
+
     const patch: ExpenseEditPatch = {
       item: formattedItem,
       amountPaise: evaluated.paise,
       amountNote: evaluated.note,
+      note: trimmedNote || undefined,
       date: dateInput,
       category: categoryInput,
     };
@@ -253,6 +261,35 @@ export function ExpenseEditModal({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="edit-expense-note"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Note <span className="font-normal text-slate-500 dark:text-slate-400">(optional)</span>
+              </label>
+              {noteInput.trim().length > 0 && (
+                <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  {Array.from(noteInput.trim()).length}/{MAX_NOTE_LENGTH}
+                </span>
+              )}
+            </div>
+            <input
+              id="edit-expense-note"
+              type="text"
+              autoComplete="off"
+              value={noteInput}
+              onFocus={(event) => keepInputVisibleOnMobile(event.currentTarget)}
+              onChange={(event) => {
+                setNoteInput(event.target.value);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              placeholder="Optional note (max 100 chars)"
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base text-slate-900 dark:text-slate-50 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20"
+            />
           </div>
 
           {errorMessage && (

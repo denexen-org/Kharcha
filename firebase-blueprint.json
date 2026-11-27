@@ -34,6 +34,11 @@
           "description": "Optional +/- math breakdown entered by the user (e.g. 14+10).",
           "maxLength": 60
         },
+        "note": {
+          "type": "string",
+          "description": "Optional free-text user note entered via the manual add or edit form.",
+          "maxLength": 100
+        },
         "category": {
           "type": "string",
           "description": "Expense category name (default or user-defined/renamed category).",

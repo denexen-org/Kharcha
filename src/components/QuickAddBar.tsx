@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { AlertTriangle, Plus } from 'lucide-react';
 import type { CategoryRule, LearnedCategoryMap } from '../types/models';
-import { parseExpense, type ParsedExpenseSuccess } from '../lib/parseExpense';
+import { formatItemName, MAX_ITEM_LENGTH, parseExpense, type ParsedExpenseSuccess } from '../lib/parseExpense';
 import {
   isDateMoreThanOneDayInFuture,
   isValidIsoDate,
@@ -16,6 +16,7 @@ interface QuickAddBarProps {
   learnedCategories: LearnedCategoryMap;
   onDateChange: (date: string) => void;
   onAddExpense: (parsed: ParsedExpenseSuccess) => void;
+  onOpenManualAdd: (options?: { initialItem?: string; focusField?: 'item' | 'amount' }) => void;
 }
 
 export function QuickAddBar({
@@ -25,6 +26,7 @@ export function QuickAddBar({
   learnedCategories,
   onDateChange,
   onAddExpense,
+  onOpenManualAdd,
 }: QuickAddBarProps) {
   const [inputValue, setInputValue] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -58,6 +60,20 @@ export function QuickAddBar({
     });
     if (!result.ok) {
       setPendingConfirmation(null);
+      if (result.reason === 'no-amount') {
+        const strippedItem = inputValue
+          .trim()
+          .replace(/\.+$/, '')
+          .replace(/\s*[=:\-–—]\s*$/, '')
+          .trim();
+        const prefilledItem = formatItemName(strippedItem);
+        if (prefilledItem && Array.from(prefilledItem).length <= MAX_ITEM_LENGTH) {
+          setInputValue('');
+          setErrorMessage(null);
+          onOpenManualAdd({ initialItem: prefilledItem, focusField: 'amount' });
+          return;
+        }
+      }
       setErrorMessage(result.error);
       inputRef.current?.focus();
       return;
@@ -119,7 +135,7 @@ export function QuickAddBar({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 cursor-pointer focus-within:border-teal-600 dark:focus-within:border-teal-400 focus-within:ring-2 focus-within:ring-teal-600/20">
             <span className="text-xs font-medium shrink-0">Date</span>
             <input
@@ -138,23 +154,33 @@ export function QuickAddBar({
             />
           </label>
 
-          {errorMessage ? (
-            <p
-              id="quick-add-error"
-              role="alert"
-              className="text-xs font-medium text-rose-700 dark:text-rose-400"
-            >
-              {errorMessage}
-            </p>
-          ) : (
-            <p
-              id="quick-add-hint"
-              className="text-xs text-slate-600 dark:text-slate-400"
-            >
-              Try &ldquo;metro 14+10&rdquo; or &ldquo;milk = 10&rdquo;
-            </p>
-          )}
+          <button
+            type="button"
+            data-testid="add-manually-button"
+            onClick={() => onOpenManualAdd({ focusField: 'item' })}
+            className="min-h-[44px] px-3.5 inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-600/40 dark:border-teal-500/50 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-100/80 dark:hover:bg-teal-950/70 text-teal-800 dark:text-teal-300 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+          >
+            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Add manually</span>
+          </button>
         </div>
+
+        {errorMessage ? (
+          <p
+            id="quick-add-error"
+            role="alert"
+            className="text-xs font-medium text-rose-700 dark:text-rose-400"
+          >
+            {errorMessage}
+          </p>
+        ) : (
+          <p
+            id="quick-add-hint"
+            className="text-xs text-slate-600 dark:text-slate-400"
+          >
+            Try &ldquo;tea 15&rdquo;, &ldquo;₹15 tea&rdquo;, or &ldquo;metro round 14+10&rdquo;
+          </p>
+        )}
 
         {isFutureDateWarning && (
           <div

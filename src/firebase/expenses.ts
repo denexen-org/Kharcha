@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import {
   MAX_CATEGORY_NAME_LENGTH,
+  MAX_NOTE_LENGTH,
   type Expense,
   type ExpenseCategory,
 } from '../types/models';
@@ -35,6 +36,7 @@ export interface ExpenseEditPatch {
   item: string;
   amountPaise: number;
   amountNote?: string;
+  note?: string;
   category: ExpenseCategory;
 }
 
@@ -80,6 +82,10 @@ function mapSnapshotDoc(snapshot: QueryDocumentSnapshot): Expense {
     amountNote:
       typeof data.amountNote === 'string' && data.amountNote.length > 0
         ? data.amountNote
+        : undefined,
+    note:
+      typeof data.note === 'string' && data.note.trim().length > 0
+        ? data.note
         : undefined,
     category: sanitizeCategoryName(data.category),
     createdAt: toIsoTimestamp(data.createdAt),
@@ -168,8 +174,11 @@ export async function createExpenseDoc(uid: string, expense: Expense): Promise<v
   }
 
   const safeCategory = sanitizeCategoryName(expense.category);
-  const safeNote = expense.amountNote
+  const safeAmountNote = expense.amountNote
     ? Array.from(expense.amountNote.trim()).slice(0, 60).join('')
+    : undefined;
+  const safeUserNote = expense.note
+    ? Array.from(expense.note.trim()).slice(0, MAX_NOTE_LENGTH).join('')
     : undefined;
 
   const payload: Record<string, unknown> = {
@@ -182,8 +191,11 @@ export async function createExpenseDoc(uid: string, expense: Expense): Promise<v
     updatedAt: serverTimestamp(),
   };
 
-  if (safeNote) {
-    payload.amountNote = safeNote;
+  if (safeAmountNote) {
+    payload.amountNote = safeAmountNote;
+  }
+  if (safeUserNote) {
+    payload.note = safeUserNote;
   }
 
   try {
@@ -214,8 +226,11 @@ export async function updateExpenseDoc(
   }
 
   const safeCategory = sanitizeCategoryName(patch.category);
-  const safeNote = patch.amountNote
+  const safeAmountNote = patch.amountNote
     ? Array.from(patch.amountNote.trim()).slice(0, 60).join('')
+    : undefined;
+  const safeUserNote = patch.note
+    ? Array.from(patch.note.trim()).slice(0, MAX_NOTE_LENGTH).join('')
     : undefined;
 
   const payload: Record<string, unknown> = {
@@ -223,7 +238,8 @@ export async function updateExpenseDoc(
     item: safeItem,
     amountPaise: roundedAmount,
     category: safeCategory,
-    amountNote: safeNote ?? deleteField(),
+    amountNote: safeAmountNote ?? deleteField(),
+    note: safeUserNote ?? deleteField(),
     updatedAt: serverTimestamp(),
   };
 
@@ -309,6 +325,7 @@ export interface BatchExpenseInput {
   item: string;
   amountPaise: number;
   amountNote?: string;
+  note?: string;
   category: ExpenseCategory;
 }
 
@@ -340,8 +357,11 @@ export async function batchCreateExpenses(
         const safeItem = Array.from(entry.item.trim()).slice(0, MAX_ITEM_NAME_LENGTH).join('');
         const roundedAmount = Math.round(entry.amountPaise);
         const safeCategory = sanitizeCategoryName(entry.category);
-        const safeNote = entry.amountNote
+        const safeAmountNote = entry.amountNote
           ? Array.from(entry.amountNote.trim()).slice(0, 60).join('')
+          : undefined;
+        const safeUserNote = entry.note
+          ? Array.from(entry.note.trim()).slice(0, MAX_NOTE_LENGTH).join('')
           : undefined;
 
         if (
@@ -364,8 +384,11 @@ export async function batchCreateExpenses(
           updatedAt: serverTimestamp(),
         };
 
-        if (safeNote) {
-          payload.amountNote = safeNote;
+        if (safeAmountNote) {
+          payload.amountNote = safeAmountNote;
+        }
+        if (safeUserNote) {
+          payload.note = safeUserNote;
         }
 
         batch.set(ref, payload);

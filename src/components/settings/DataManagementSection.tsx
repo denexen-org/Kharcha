@@ -194,6 +194,7 @@ export function DataManagementSection({
           item: exp.item,
           amountPaise: exp.amountPaise,
           amountNote: exp.amountNote,
+          note: exp.note,
           category: exp.category,
         }))
       );

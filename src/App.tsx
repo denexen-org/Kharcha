@@ -44,6 +44,10 @@ import { getFriendlyFirestoreMessage } from './firebase/errors';
 import { AppShell } from './components/AppShell';
 import { ExpenseEditModal } from './components/ExpenseEditModal';
 import { FirstRunSetupModal } from './components/FirstRunSetupModal';
+import {
+  ManualExpenseModal,
+  type ManualExpenseSubmission,
+} from './components/ManualExpenseModal';
 import { SignInScreen } from './components/SignInScreen';
 import { UndoToast } from './components/UndoToast';
 import { TodayPage } from './pages/TodayPage';
@@ -114,8 +118,12 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  // Shared Edit modal & Undo toast
+  // Shared Edit modal, Manual Add sheet & Undo toast
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [manualAddState, setManualAddState] = useState<{
+    initialItem: string;
+    focusField: 'item' | 'amount';
+  } | null>(null);
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -242,6 +250,7 @@ export default function App() {
       setSyncStatus('idle');
       setSyncError(null);
       setEditingExpense(null);
+      setManualAddState(null);
       setActiveTab('today');
       setSelectedDate(getTodayIst());
       dismissToast();
@@ -335,7 +344,8 @@ export default function App() {
               pending.item === item.item &&
               pending.amountPaise === item.amountPaise &&
               pending.category === item.category &&
-              (pending.amountNote ?? undefined) === (item.amountNote ?? undefined)
+              (pending.amountNote ?? undefined) === (item.amountNote ?? undefined) &&
+              (pending.note ?? undefined) === (item.note ?? undefined)
             ) {
               delete next[item.id];
               changed = true;
@@ -615,17 +625,25 @@ export default function App() {
     }
   };
 
-  const handleAddExpense = (parsed: ParsedExpenseSuccess) => {
+  const createAndPersistExpense = (input: {
+    date: string;
+    item: string;
+    amountPaise: number;
+    amountNote?: string;
+    note?: string;
+    category: string;
+  }) => {
     if (!user) return;
     const now = new Date().toISOString();
     const id = generateExpenseId(user.uid);
     const newExpense: Expense = {
       id,
-      date: selectedDate,
-      item: parsed.item,
-      amountPaise: parsed.amountPaise,
-      amountNote: parsed.amountNote,
-      category: parsed.category,
+      date: input.date,
+      item: input.item,
+      amountPaise: input.amountPaise,
+      amountNote: input.amountNote,
+      note: input.note,
+      category: input.category,
       createdAt: now,
       updatedAt: now,
     };
@@ -636,6 +654,39 @@ export default function App() {
       expenseId: id,
       kind: 'create',
       expense: newExpense,
+    });
+  };
+
+  const handleAddExpense = (parsed: ParsedExpenseSuccess) => {
+    createAndPersistExpense({
+      date: selectedDate,
+      item: parsed.item,
+      amountPaise: parsed.amountPaise,
+      amountNote: parsed.amountNote,
+      category: parsed.category,
+    });
+  };
+
+  const handleSaveManualExpense = (submission: ManualExpenseSubmission) => {
+    createAndPersistExpense({
+      date: submission.date,
+      item: submission.item,
+      amountPaise: submission.amountPaise,
+      note: submission.note,
+      category: submission.category,
+    });
+    if (submission.date !== selectedDate) {
+      setSelectedDate(submission.date);
+    }
+  };
+
+  const handleOpenManualAdd = (options?: {
+    initialItem?: string;
+    focusField?: 'item' | 'amount';
+  }) => {
+    setManualAddState({
+      initialItem: options?.initialItem ?? '',
+      focusField: options?.focusField ?? 'item',
     });
   };
 
@@ -965,6 +1016,7 @@ export default function App() {
           onRetrySync={() => void handleRetrySync()}
           onDateChange={setSelectedDate}
           onAddExpense={handleAddExpense}
+          onOpenManualAdd={handleOpenManualAdd}
           onSelectFavorite={handleSelectFavorite}
           onEditExpense={setEditingExpense}
           onDeleteExpense={(expense) => handleDeleteExpense(expense, true)}
@@ -1032,6 +1084,20 @@ export default function App() {
           initialCycleStartDay={settings.cycleStartDay}
           onSave={handleSaveBudgetAndCycle}
           onSkip={handleSkipFirstRunSetup}
+        />
+      )}
+
+      {manualAddState && (
+        <ManualExpenseModal
+          todayDate={todayDate}
+          defaultDate={selectedDate}
+          initialItem={manualAddState.initialItem}
+          initialFocus={manualAddState.focusField}
+          availableCategories={visibleCategoryNames}
+          categoryRules={settings.categoryRules}
+          learnedCategories={settings.learnedCategories}
+          onSaveExpense={handleSaveManualExpense}
+          onClose={() => setManualAddState(null)}
         />
       )}
 

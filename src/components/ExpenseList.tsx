@@ -83,12 +83,18 @@ export function ExpenseList({
                   <p className="text-[15px] font-medium text-slate-900 dark:text-slate-100 truncate">
                     {expense.item}
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
-                    <span>{expense.category}</span>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 min-w-0 truncate">
+                    <span className="shrink-0">{expense.category}</span>
                     {expense.amountNote && (
                       <>
-                        <span aria-hidden="true">·</span>
+                        <span aria-hidden="true" className="shrink-0">·</span>
                         <span className="tabular-nums shrink-0">{expense.amountNote}</span>
+                      </>
+                    )}
+                    {expense.note && (
+                      <>
+                        <span aria-hidden="true" className="shrink-0">·</span>
+                        <span className="truncate">{expense.note}</span>
                       </>
                     )}
                   </p>
