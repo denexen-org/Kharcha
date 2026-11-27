@@ -1,0 +1,177 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny every path unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedGoogleAccount() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'aatifshafi39@gmail.com' &&
+        'firebase' in request.auth.token &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isAllowedOwner(uid) {
+      return isAllowedGoogleAccount() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCategory(category) {
+      return category is string &&
+        category.size() >= 1 &&
+        category.size() <= 40;
+    }
+
+    function isValidExpense(data, uid) {
+      return data.keys().hasAll(['uid', 'date', 'item', 'amountPaise', 'category', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'date', 'item', 'amountPaise', 'amountNote', 'category', 'createdAt', 'updatedAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        data.date is string &&
+        data.date.size() == 10 &&
+        data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$') &&
+        data.item is string &&
+        data.item.size() >= 1 &&
+        data.item.size() <= 60 &&
+        data.amountPaise is int &&
+        data.amountPaise >= 1 &&
+        data.amountPaise <= 100000000 &&
+        (!('amountNote' in data) || (data.amountNote is string && data.amountNote.size() <= 60)) &&
+        isValidCategory(data.category) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'monthlyBudgetPaise',
+          'cycleStartDay',
+          'favorites',
+          'categoryRules',
+          'learnedCategories',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'monthlyBudgetPaise',
+          'cycleStartDay',
+          'categories',
+          'favorites',
+          'categoryRules',
+          'learnedCategories',
+          'setupCompleted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        data.monthlyBudgetPaise is int &&
+        data.monthlyBudgetPaise >= 0 &&
+        data.monthlyBudgetPaise <= 100000000 &&
+        data.cycleStartDay is int &&
+        data.cycleStartDay >= 1 &&
+        data.cycleStartDay <= 28 &&
+        (!('categories' in data) || (
+          data.categories is list &&
+          data.categories.size() <= 40 &&
+          (data.categories.size() == 0 || data.categories[0] is map)
+        )) &&
+        data.favorites is list &&
+        data.favorites.size() <= 30 &&
+        (data.favorites.size() == 0 || data.favorites[0] is map) &&
+        data.categoryRules is list &&
+        data.categoryRules.size() <= 100 &&
+        (data.categoryRules.size() == 0 || data.categoryRules[0] is map) &&
+        data.learnedCategories is map &&
+        data.learnedCategories.size() <= 200 &&
+        (!('setupCompleted' in data) || data.setupCompleted is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{uid}/expenses/{expenseId} {
+      allow get: if isAllowedOwner(uid) && isValidId(uid) && isValidId(expenseId);
+      allow list: if isAllowedOwner(uid) && isValidId(uid);
+
+      allow create: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'amountNote', 'category', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'category', 'updatedAt'])
+        );
+
+      allow delete: if isAllowedOwner(uid) && isValidId(uid) && isValidId(expenseId);
+    }
+
+    match /users/{uid}/settings/{settingId} {
+      allow get: if isAllowedOwner(uid) && isValidId(uid) && settingId == 'main';
+      allow list: if false;
+
+      allow create: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        settingId == 'main' &&
+        isValidSettings(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        settingId == 'main' &&
+        isValidSettings(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['learnedCategories', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudgetPaise', 'cycleStartDay', 'setupCompleted', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['setupCompleted', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'favorites', 'categoryRules', 'learnedCategories', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['favorites', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryRules', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudgetPaise', 'cycleStartDay', 'categories', 'favorites', 'categoryRules', 'learnedCategories', 'setupCompleted', 'updatedAt'])
+        );
+
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,129 @@
+{
+  "entities": {
+    "Expense": {
+      "title": "Expense",
+      "description": "A single daily expense logged by a user in Indian paise with India Standard Time date.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent users/{uid} path.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Expense date in YYYY-MM-DD format in India Standard Time (Asia/Kolkata).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "item": {
+          "type": "string",
+          "description": "Trimmed, capitalized expense description.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "amountPaise": {
+          "type": "integer",
+          "description": "Expense amount stored as a positive integer in Indian paise (1 rupee = 100 paise, max 100000000 paise = ₹10,00,000)."
+        },
+        "amountNote": {
+          "type": "string",
+          "description": "Optional +/- math breakdown entered by the user (e.g. 14+10).",
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "description": "Expense category name (default or user-defined/renamed category).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the expense was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the expense was last updated."
+        }
+      },
+      "required": ["uid", "date", "item", "amountPaise", "category", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user Kharcha preferences, budget cycle, customizable categories, favorite chips, keyword rules, and learned item categories.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent users/{uid} path.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthlyBudgetPaise": {
+          "type": "integer",
+          "description": "Monthly budget target in integer paise."
+        },
+        "cycleStartDay": {
+          "type": "integer",
+          "description": "Day of the month (1-28) when each budget cycle begins."
+        },
+        "categories": {
+          "type": "array",
+          "description": "Bounded list (max 40) of category definitions ({ name, hidden }) for add/rename/hide."
+        },
+        "favorites": {
+          "type": "array",
+          "description": "Bounded list (max 30) of quick-add favorite items."
+        },
+        "categoryRules": {
+          "type": "array",
+          "description": "Bounded list (max 100) of keyword-to-category rules."
+        },
+        "learnedCategories": {
+          "type": "object",
+          "description": "Bounded map (max 200 entries) of normalized item name to remembered category."
+        },
+        "setupCompleted": {
+          "type": "boolean",
+          "description": "Whether the user has completed or dismissed the one-time first-run budget & cycle setup."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "monthlyBudgetPaise",
+        "cycleStartDay",
+        "favorites",
+        "categoryRules",
+        "learnedCategories",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Private per-user expenses collection queried by budget cycle date range."
+    },
+    "/users/{uid}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Private per-user settings document stored at users/{uid}/settings/main."
+    }
+  }
+}

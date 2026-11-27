@@ -1,0 +1,6 @@
+{
+  "name": "Kharcha",
+  "description": "Personal daily expense tracker in Indian rupees for quick logging, favorites, and budgeting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
