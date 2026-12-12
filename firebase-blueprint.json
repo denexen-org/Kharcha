@@ -45,6 +45,13 @@
           "minLength": 1,
           "maxLength": 40
         },
+        "potId": {
+          "type": "string",
+          "description": "Optional MoneyPot document ID that paid for this expense. Missing means Main account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -58,9 +65,139 @@
       },
       "required": ["uid", "date", "item", "amountPaise", "category", "createdAt", "updatedAt"]
     },
+    "MoneyPot": {
+      "title": "MoneyPot",
+      "description": "A user money container (bank account, cash, savings, or other) anchored at a point-in-time balance in integer paise.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent users/{uid} path.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the money pot (e.g. Main account, Cash, Savings).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["account", "cash", "savings", "other"],
+          "description": "Type of money pot."
+        },
+        "anchorBalancePaise": {
+          "type": "integer",
+          "description": "Signed integer balance in paise at the anchor timestamp (-100000000 to 100000000)."
+        },
+        "anchorDate": {
+          "type": "string",
+          "description": "Anchor date in YYYY-MM-DD format in India Standard Time (Asia/Kolkata).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "anchorSetAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the anchor balance was set or re-anchored."
+        },
+        "spendable": {
+          "type": "boolean",
+          "description": "Whether this pot counts toward headline Remaining balance (false means Set aside)."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether this pot is archived and excluded from active balance totals."
+        },
+        "isDefault": {
+          "type": "boolean",
+          "description": "Optional flag marking the default pot (Main account) for expenses without a potId."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pot was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pot was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "kind",
+        "anchorBalancePaise",
+        "anchorDate",
+        "anchorSetAt",
+        "spendable",
+        "archived",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MoneyMovement": {
+      "title": "MoneyMovement",
+      "description": "A non-expense money movement: either money received into a pot or a transfer between two distinct pots.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent users/{uid} path.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Movement date in YYYY-MM-DD format in India Standard Time (Asia/Kolkata).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["received", "transfer"],
+          "description": "Movement kind: received adds money into toPotId; transfer moves money from fromPotId to toPotId."
+        },
+        "fromPotId": {
+          "type": "string",
+          "description": "Source pot ID (required for transfer and must differ from toPotId; omitted for received).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toPotId": {
+          "type": "string",
+          "description": "Destination pot ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amountPaise": {
+          "type": "integer",
+          "description": "Positive integer amount in paise (1 to 100000000)."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note (e.g. ATM withdrawal, Pocket money).",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the movement was recorded."
+        }
+      },
+      "required": ["uid", "date", "type", "toPotId", "amountPaise", "createdAt"]
+    },
     "UserSettings": {
       "title": "UserSettings",
-      "description": "Per-user Kharcha preferences, budget cycle, customizable categories, favorite chips, keyword rules, and learned item categories.",
+      "description": "Per-user Kharcha preferences, budget cycle, customizable categories, favorite chips, keyword rules, learned item categories, and learned item pots.",
       "type": "object",
       "properties": {
         "uid": {
@@ -94,6 +231,10 @@
           "type": "object",
           "description": "Bounded map (max 200 entries) of normalized item name to remembered category."
         },
+        "learnedPots": {
+          "type": "object",
+          "description": "Bounded map (max 200 entries) of normalized item name to remembered potId."
+        },
         "setupCompleted": {
           "type": "boolean",
           "description": "Whether the user has completed or dismissed the one-time first-run budget & cycle setup."
@@ -124,7 +265,15 @@
   "firestore": {
     "/users/{uid}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/Expense" },
-      "description": "Private per-user expenses collection queried by budget cycle date range."
+      "description": "Private per-user expenses collection queried by budget cycle date range or earliest pot anchorDate."
+    },
+    "/users/{uid}/pots/{potId}": {
+      "schema": { "$ref": "#/entities/MoneyPot" },
+      "description": "Private per-user money pots (accounts, cash, savings, other)."
+    },
+    "/users/{uid}/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/MoneyMovement" },
+      "description": "Private per-user money movements (received money and transfers between pots)."
     },
     "/users/{uid}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

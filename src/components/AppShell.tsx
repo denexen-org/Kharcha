@@ -1,19 +1,26 @@
 import type { ReactNode } from 'react';
-import { CalendarDays, Clock, Moon, PieChart, Settings, Sun, WifiOff } from 'lucide-react';
+import { CalendarDays, Clock, Moon, PieChart, Settings, Sun, Wallet, WifiOff } from 'lucide-react';
 import type { TabId } from '../types/models';
+import { IOSInstallBanner } from './IOSInstallBanner';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PWAUpdateBanner } from './PWAUpdateBanner';
 
 interface AppShellProps {
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
   isDark: boolean;
   isOffline?: boolean;
+  hasPendingOfflineWrites?: boolean;
+  updateAvailable?: boolean;
+  onApplyUpdate?: () => void;
+  onDismissUpdate?: () => void;
   onToggleTheme: () => void;
   children: ReactNode;
 }
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof CalendarDays }[] = [
   { id: 'today', label: 'Today', icon: CalendarDays },
+  { id: 'money', label: 'Money', icon: Wallet },
   { id: 'history', label: 'History', icon: Clock },
   { id: 'summary', label: 'Summary', icon: PieChart },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -24,11 +31,15 @@ export function AppShell({
   onTabChange,
   isDark,
   isOffline = false,
+  hasPendingOfflineWrites = false,
+  updateAvailable = false,
+  onApplyUpdate,
+  onDismissUpdate,
   onToggleTheme,
   children,
 }: AppShellProps) {
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#090D16] dark:text-slate-50">
+    <div className="min-h-[100dvh] bg-slate-50 text-slate-900 dark:bg-[#090D16] dark:text-slate-50">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-teal-700 focus:text-white focus:text-sm focus:font-semibold focus:shadow-lg"
@@ -89,9 +100,9 @@ export function AppShell({
         </div>
       </header>
 
-      {/* Mobile compact header (non-sticky so fixed surfaces stay <= 64px) */}
-      <header className="md:hidden border-b border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="px-4 h-12 flex items-center justify-between">
+      {/* Mobile compact header with iOS status-bar safe area */}
+      <header className="md:hidden border-b border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 pt-[env(safe-area-inset-top)]">
+        <div className="pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] h-12 flex items-center justify-between">
           <button
             type="button"
             onClick={() => onTabChange('today')}
@@ -114,30 +125,45 @@ export function AppShell({
         </div>
       </header>
 
-      {isOffline && (
+      <PWAUpdateBanner
+        visible={updateAvailable}
+        onReload={() => onApplyUpdate?.()}
+        onDismiss={() => onDismissUpdate?.()}
+      />
+
+      <IOSInstallBanner />
+
+      {(isOffline || hasPendingOfflineWrites) && (
         <div
           role="status"
           data-testid="offline-banner"
           className="border-b border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60"
         >
-          <div className="max-w-5xl mx-auto px-4 md:px-6 py-2 flex items-center gap-2 text-xs font-medium text-amber-950 dark:text-amber-100">
+          <div className="max-w-5xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] md:px-6 py-2 flex items-center gap-2 text-xs font-medium text-amber-950 dark:text-amber-100">
             <WifiOff className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
-            <span>You are offline. Changes stay on screen and can be retried once reconnected.</span>
+            <span>
+              {isOffline
+                ? 'Offline — will sync automatically when you reconnect.'
+                : 'Syncing offline changes…'}
+            </span>
           </div>
         </div>
       )}
 
       {/* Main content area */}
-      <main id="main-content" className="max-w-5xl mx-auto px-4 md:px-6 pt-4 pb-24 md:py-8">
+      <main
+        id="main-content"
+        className="max-w-5xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] md:px-6 pt-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:py-8"
+      >
         {children}
       </main>
 
-      {/* Mobile fixed bottom tab bar */}
+      {/* Mobile fixed bottom tab bar with iOS home-indicator safe area */}
       <nav
         aria-label="Bottom navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800"
       >
-        <div className="grid grid-cols-4 h-full max-w-lg mx-auto">
+        <div className="grid grid-cols-5 h-16 max-w-lg mx-auto">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const isActive = activeTab === id;
             return (
@@ -155,7 +181,7 @@ export function AppShell({
                 {isActive && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-0 left-4 right-4 h-0.5 bg-teal-700 dark:bg-teal-400 rounded-b-full"
+                    className="absolute top-0 left-3 right-3 h-0.5 bg-teal-700 dark:bg-teal-400 rounded-b-full"
                   />
                 )}
                 <Icon className="w-5 h-5" strokeWidth={isActive ? 2.25 : 1.75} aria-hidden="true" />

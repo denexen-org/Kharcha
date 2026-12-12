@@ -31,6 +31,8 @@ import {
 import { db } from './client';
 import { OperationType, handleFirestoreError } from './errors';
 
+const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
 export interface ExpenseEditPatch {
   date: string;
   item: string;
@@ -38,6 +40,7 @@ export interface ExpenseEditPatch {
   amountNote?: string;
   note?: string;
   category: ExpenseCategory;
+  potId?: string;
 }
 
 function sanitizeCategoryName(raw: unknown): ExpenseCategory {
@@ -88,6 +91,10 @@ function mapSnapshotDoc(snapshot: QueryDocumentSnapshot): Expense {
         ? data.note
         : undefined,
     category: sanitizeCategoryName(data.category),
+    potId:
+      typeof data.potId === 'string' && VALID_DOC_ID_RE.test(data.potId)
+        ? data.potId
+        : undefined,
     createdAt: toIsoTimestamp(data.createdAt),
     updatedAt: toIsoTimestamp(data.updatedAt),
   };
@@ -100,6 +107,11 @@ export function sortExpensesNewestFirst(expenses: Expense[]): Expense[] {
   });
 }
 
+export interface SnapshotSyncMeta {
+  hasPendingWrites: boolean;
+  fromCache: boolean;
+}
+
 /**
  * Attaches a live listener strictly scoped to the active budget cycle date range.
  */
@@ -107,7 +119,8 @@ export function subscribeCycleExpenses(
   uid: string,
   cycle: BudgetCycleRange,
   onData: (expenses: Expense[]) => void,
-  onError: (error: unknown) => void
+  onError: (error: unknown) => void,
+  onMeta?: (meta: SnapshotSyncMeta) => void
 ): Unsubscribe {
   const path = expensesCollectionPath(uid);
   const q = query(
@@ -119,9 +132,14 @@ export function subscribeCycleExpenses(
 
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const items = snapshot.docs.map(mapSnapshotDoc);
       onData(sortExpensesNewestFirst(items));
+      onMeta?.({
+        hasPendingWrites: snapshot.metadata.hasPendingWrites,
+        fromCache: snapshot.metadata.fromCache,
+      });
     },
     (error) => {
       try {
@@ -197,6 +215,9 @@ export async function createExpenseDoc(uid: string, expense: Expense): Promise<v
   if (safeUserNote) {
     payload.note = safeUserNote;
   }
+  if (expense.potId && VALID_DOC_ID_RE.test(expense.potId)) {
+    payload.potId = expense.potId;
+  }
 
   try {
     await setDoc(ref, payload);
@@ -233,6 +254,9 @@ export async function updateExpenseDoc(
     ? Array.from(patch.note.trim()).slice(0, MAX_NOTE_LENGTH).join('')
     : undefined;
 
+  const safePotId =
+    patch.potId && VALID_DOC_ID_RE.test(patch.potId) ? patch.potId : undefined;
+
   const payload: Record<string, unknown> = {
     date: patch.date,
     item: safeItem,
@@ -240,6 +264,7 @@ export async function updateExpenseDoc(
     category: safeCategory,
     amountNote: safeAmountNote ?? deleteField(),
     note: safeUserNote ?? deleteField(),
+    potId: safePotId ?? deleteField(),
     updatedAt: serverTimestamp(),
   };
 
@@ -317,8 +342,6 @@ export async function fetchAllExpenses(uid: string): Promise<Expense[]> {
   }
 }
 
-const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-
 export interface BatchExpenseInput {
   id?: string;
   date: string;
@@ -327,6 +350,7 @@ export interface BatchExpenseInput {
   amountNote?: string;
   note?: string;
   category: ExpenseCategory;
+  potId?: string;
 }
 
 /**
@@ -389,6 +413,9 @@ export async function batchCreateExpenses(
         }
         if (safeUserNote) {
           payload.note = safeUserNote;
+        }
+        if (entry.potId && VALID_DOC_ID_RE.test(entry.potId)) {
+          payload.potId = entry.potId;
         }
 
         batch.set(ref, payload);

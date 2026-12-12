@@ -7,7 +7,7 @@ import type {
 } from '../types/models';
 import type { BudgetCycleRange } from '../utils/dates';
 import type { ParsedExpenseSuccess } from '../lib/parseExpense';
-import type { BudgetMetrics } from '../lib/summary';
+import type { CombinedBudgetAndMoneyMetrics } from '../lib/moneyPots';
 import { TodayHeader } from '../components/TodayHeader';
 import { BudgetCard } from '../components/BudgetCard';
 import { QuickAddBar } from '../components/QuickAddBar';
@@ -18,12 +18,14 @@ interface TodayPageProps {
   todayDate: string;
   selectedDate: string;
   currentCycle: BudgetCycleRange;
-  budgetMetrics: BudgetMetrics;
+  budgetMetrics: CombinedBudgetAndMoneyMetrics;
   expensesForDate: Expense[];
   loadingExpenses: boolean;
   favorites: FavoriteItem[];
   categoryRules: CategoryRule[];
   learnedCategories: LearnedCategoryMap;
+  potNameById?: Map<string, string>;
+  defaultPotId?: string | null;
   syncStatus: SyncStatus;
   syncError: string | null;
   onRetrySync: () => void;
@@ -34,6 +36,8 @@ interface TodayPageProps {
   onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (expense: Expense) => void;
   onOpenSettings: () => void;
+  onOpenMoney: () => void;
+  onOpenHowCalculated: () => void;
 }
 
 export function TodayPage({
@@ -46,6 +50,8 @@ export function TodayPage({
   favorites,
   categoryRules,
   learnedCategories,
+  potNameById,
+  defaultPotId,
   syncStatus,
   syncError,
   onRetrySync,
@@ -56,6 +62,8 @@ export function TodayPage({
   onEditExpense,
   onDeleteExpense,
   onOpenSettings,
+  onOpenMoney,
+  onOpenHowCalculated,
 }: TodayPageProps) {
   const totalPaise = expensesForDate.reduce((sum, expense) => sum + expense.amountPaise, 0);
 
@@ -77,6 +85,8 @@ export function TodayPage({
           cycle={currentCycle}
           metrics={budgetMetrics}
           onOpenSettings={onOpenSettings}
+          onOpenMoney={onOpenMoney}
+          onOpenHowCalculated={onOpenHowCalculated}
         />
 
         <QuickAddBar
@@ -108,6 +118,8 @@ export function TodayPage({
             expenses={expensesForDate}
             selectedDate={selectedDate}
             todayDate={todayDate}
+            potNameById={potNameById}
+            defaultPotId={defaultPotId}
             onEditExpense={onEditExpense}
             onDeleteExpense={onDeleteExpense}
             onResetToToday={() => onDateChange(todayDate)}

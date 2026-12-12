@@ -1,23 +1,46 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  detectIosBrowserContext,
+  getInstallPromptMode,
+  isStandaloneDisplayMode,
+  readBrowserDetectEnv,
+  type InstallPromptMode,
+  type IosBrowserContext,
+} from '../lib/pwaDetect';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+const IOS_HINT_DISMISSED_KEY = 'kharcha:ios-install-hint-dismissed:v1';
+
+function readHintDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(IOS_HINT_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState<boolean>(false);
-  const [isIOS, setIsIOS] = useState<boolean>(false);
+  const [isInstalled, setIsInstalled] = useState<boolean>(() =>
+    isStandaloneDisplayMode(readBrowserDetectEnv())
+  );
+  const [iosContext, setIosContext] = useState<IosBrowserContext>(() =>
+    detectIosBrowserContext(readBrowserDetectEnv())
+  );
+  const [hintDismissed, setHintDismissed] = useState<boolean>(() => readHintDismissed());
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
+    const syncEnv = () => {
+      const env = readBrowserDetectEnv();
+      setIsInstalled(isStandaloneDisplayMode(env));
+      setIosContext(detectIosBrowserContext(env));
+    };
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
+    syncEnv();
 
     const handleBeforeInstallPrompt = (event: Event) => {
       event.preventDefault();
@@ -29,12 +52,19 @@ export function usePWAInstall() {
       setDeferredPrompt(null);
     };
 
+    const standaloneMql =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(display-mode: standalone)')
+        : null;
+
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
+    standaloneMql?.addEventListener?.('change', syncEnv);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      standaloneMql?.removeEventListener?.('change', syncEnv);
     };
   }, []);
 
@@ -50,10 +80,32 @@ export function usePWAInstall() {
     return false;
   }, [deferredPrompt]);
 
+  const dismissHint = useCallback(() => {
+    setHintDismissed(true);
+    try {
+      window.localStorage.setItem(IOS_HINT_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage restrictions.
+    }
+  }, []);
+
+  const isInstallable = Boolean(deferredPrompt) && !isInstalled;
+  const isIOS = iosContext !== 'not-ios';
+  const installPromptMode: InstallPromptMode = getInstallPromptMode({
+    isInstalled,
+    canNativeInstall: isInstallable,
+    iosContext,
+    hintDismissed,
+  });
+
   return {
-    isInstallable: Boolean(deferredPrompt),
+    isInstallable,
     isInstalled,
     isIOS,
+    iosContext,
+    installPromptMode,
+    hintDismissed,
+    dismissHint,
     install,
   };
 }

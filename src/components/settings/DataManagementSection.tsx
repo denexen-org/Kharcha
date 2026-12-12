@@ -38,7 +38,9 @@ interface DataManagementSectionProps {
   settings: UserSettings;
   currentCycle: BudgetCycleRange;
   currentCycleExpenses: Expense[];
-  onRestoreSettings: (settings: Omit<UserSettings, 'uid' | 'setupCompleted'>) => Promise<void>;
+  onRestoreSettings: (
+    settings: Omit<UserSettings, 'uid' | 'setupCompleted' | 'learnedPots'>
+  ) => Promise<void>;
   onDataMutated: () => void;
 }
 
@@ -196,6 +198,7 @@ export function DataManagementSection({
           amountNote: exp.amountNote,
           note: exp.note,
           category: exp.category,
+          potId: exp.potId,
         }))
       );
 
@@ -407,7 +410,7 @@ export function DataManagementSection({
               <legend className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                 How should this backup be restored?
               </legend>
-              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer min-h-[36px] py-1">
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer min-h-[44px] py-2">
                 <input
                   type="radio"
                   name="restore-mode"
@@ -420,7 +423,7 @@ export function DataManagementSection({
                   <span className="font-semibold">Merge safely:</span> restore settings and add backup expenses while skipping duplicates.
                 </span>
               </label>
-              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer min-h-[36px] py-1">
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer min-h-[44px] py-2">
                 <input
                   type="radio"
                   name="restore-mode"

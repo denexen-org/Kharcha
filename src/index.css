@@ -18,6 +18,15 @@
   html {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
+    min-height: 100dvh;
+    overscroll-behavior-y: none;
+    touch-action: manipulation;
+  }
+
+  body {
+    min-height: 100dvh;
+    overscroll-behavior-y: none;
+    touch-action: manipulation;
   }
 
   .dark body {
@@ -28,6 +37,21 @@
   select,
   textarea {
     scroll-margin-bottom: 7rem;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+/* Prevent iOS Safari / standalone PWA from auto-zooming when focusing inputs below 16px */
+@media (max-width: 767px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 

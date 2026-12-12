@@ -12,7 +12,7 @@ export function UndoToast({ message, onUndo, onDismiss }: UndoToastProps) {
       role="status"
       aria-live="polite"
       data-testid="undo-toast"
-      className="fixed left-4 right-4 bottom-20 md:left-auto md:right-6 md:bottom-6 md:w-auto md:min-w-[290px] md:max-w-sm z-50"
+      className="fixed left-4 right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:left-auto md:right-6 md:bottom-6 md:w-auto md:min-w-[290px] md:max-w-sm z-50"
     >
       <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900 dark:bg-slate-100 text-slate-50 dark:text-slate-900 px-4 py-1.5 shadow-lg border border-slate-800 dark:border-slate-200">
         <span className="text-sm font-medium truncate">{message}</span>
@@ -29,7 +29,7 @@ export function UndoToast({ message, onUndo, onDismiss }: UndoToastProps) {
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss notification"
-            className="min-h-[44px] min-w-[36px] inline-flex items-center justify-center rounded-xl text-xs text-slate-400 dark:text-slate-600 hover:text-white dark:hover:text-slate-900"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-sm text-slate-400 dark:text-slate-600 hover:text-white dark:hover:text-slate-900"
           >
             ×
           </button>

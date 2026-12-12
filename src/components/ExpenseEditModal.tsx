@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
-import { MAX_NOTE_LENGTH, type Expense, type ExpenseCategory } from '../types/models';
+import { MAX_NOTE_LENGTH, type Expense, type ExpenseCategory, type MoneyPot } from '../types/models';
 import {
   CONFIRM_THRESHOLD_PAISE,
   MAX_ITEM_LENGTH,
@@ -20,6 +20,8 @@ interface ExpenseEditModalProps {
   expense: Expense;
   todayDate: string;
   availableCategories: ExpenseCategory[];
+  pots?: MoneyPot[];
+  defaultPotId?: string | null;
   onSave: (expenseId: string, patch: ExpenseEditPatch, originalExpense: Expense) => void;
   onDelete: (expense: Expense) => void;
   onClose: () => void;
@@ -34,6 +36,8 @@ export function ExpenseEditModal({
   expense,
   todayDate,
   availableCategories,
+  pots = [],
+  defaultPotId = null,
   onSave,
   onDelete,
   onClose,
@@ -44,6 +48,9 @@ export function ExpenseEditModal({
   );
   const [dateInput, setDateInput] = useState(expense.date);
   const [categoryInput, setCategoryInput] = useState<ExpenseCategory>(expense.category);
+  const [potInput, setPotInput] = useState<string>(
+    expense.potId ?? defaultPotId ?? pots.find((p) => !p.archived)?.id ?? ''
+  );
   const [noteInput, setNoteInput] = useState(expense.note ?? '');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingLargePatch, setPendingLargePatch] = useState<ExpenseEditPatch | null>(null);
@@ -51,6 +58,8 @@ export function ExpenseEditModal({
   const categoryOptions = availableCategories.includes(expense.category)
     ? availableCategories
     : [expense.category, ...availableCategories];
+
+  const potOptions = pots.filter((p) => !p.archived || p.id === expense.potId);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -102,6 +111,13 @@ export function ExpenseEditModal({
       return;
     }
 
+    const resolvedPotId =
+      potOptions.length > 0 && potInput
+        ? potInput === defaultPotId && !expense.potId
+          ? undefined
+          : potInput
+        : expense.potId;
+
     const patch: ExpenseEditPatch = {
       item: formattedItem,
       amountPaise: evaluated.paise,
@@ -109,6 +125,7 @@ export function ExpenseEditModal({
       note: trimmedNote || undefined,
       date: dateInput,
       category: categoryInput,
+      potId: resolvedPotId,
     };
 
     if (evaluated.paise > CONFIRM_THRESHOLD_PAISE) {
@@ -134,14 +151,14 @@ export function ExpenseEditModal({
         aria-modal="true"
         aria-labelledby="edit-expense-title"
         data-testid="expense-edit-modal"
-        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 shadow-xl max-h-[90dvh] overflow-y-auto"
+        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 shadow-xl max-h-[92dvh] flex flex-col overflow-hidden"
       >
         {/* Mobile grab handle */}
-        <div className="sm:hidden pt-3 pb-1 flex justify-center">
+        <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0">
           <span className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
         </div>
 
-        <div className="px-5 pt-3 sm:pt-5 pb-4 flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800">
+        <div className="px-5 pt-3 sm:pt-5 pb-4 flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
           <h2
             id="edit-expense-title"
             className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50"
@@ -158,7 +175,8 @@ export function ExpenseEditModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-col min-h-0 flex-1">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
           <div className="space-y-1.5">
             <label
               htmlFor="edit-expense-item"
@@ -263,6 +281,36 @@ export function ExpenseEditModal({
             </select>
           </div>
 
+          {potOptions.length > 0 && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="edit-expense-pot"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Paid from
+              </label>
+              <select
+                id="edit-expense-pot"
+                value={potInput}
+                onFocus={(event) => keepInputVisibleOnMobile(event.currentTarget)}
+                onChange={(event) => setPotInput(event.target.value)}
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-50 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20 cursor-pointer"
+              >
+                {potOptions.map((pot) => (
+                  <option
+                    key={pot.id}
+                    value={pot.id}
+                    className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  >
+                    {pot.name}
+                    {pot.id === defaultPotId ? ' (Default)' : ''}
+                    {pot.archived ? ' (Archived)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label
@@ -332,7 +380,9 @@ export function ExpenseEditModal({
             </div>
           )}
 
-          <div className="pt-2 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          </div>
+
+          <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <button
               type="button"
               onClick={() => onDelete(expense)}

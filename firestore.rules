@@ -28,6 +28,12 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidIsoDate(val) {
+      return val is string &&
+        val.size() == 10 &&
+        val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -44,14 +50,12 @@ service cloud.firestore {
 
     function isValidExpense(data, uid) {
       return data.keys().hasAll(['uid', 'date', 'item', 'amountPaise', 'category', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'date', 'item', 'amountPaise', 'amountNote', 'note', 'category', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'date', 'item', 'amountPaise', 'amountNote', 'note', 'category', 'potId', 'createdAt', 'updatedAt']) &&
         data.uid is string &&
         isValidId(data.uid) &&
         data.uid == uid &&
         data.uid == request.auth.uid &&
-        data.date is string &&
-        data.date.size() == 10 &&
-        data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$') &&
+        isValidIsoDate(data.date) &&
         data.item is string &&
         data.item.size() >= 1 &&
         data.item.size() <= 60 &&
@@ -60,9 +64,79 @@ service cloud.firestore {
         data.amountPaise <= 100000000 &&
         (!('amountNote' in data) || (data.amountNote is string && data.amountNote.size() <= 60)) &&
         (!('note' in data) || (data.note is string && data.note.size() <= 100)) &&
+        (!('potId' in data) || isValidId(data.potId)) &&
         isValidCategory(data.category) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidPot(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'name',
+          'kind',
+          'anchorBalancePaise',
+          'anchorDate',
+          'anchorSetAt',
+          'spendable',
+          'archived',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'name',
+          'kind',
+          'anchorBalancePaise',
+          'anchorDate',
+          'anchorSetAt',
+          'spendable',
+          'archived',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        data.kind is string &&
+        data.kind in ['account', 'cash', 'savings', 'other'] &&
+        data.anchorBalancePaise is int &&
+        data.anchorBalancePaise >= -100000000 &&
+        data.anchorBalancePaise <= 100000000 &&
+        isValidIsoDate(data.anchorDate) &&
+        data.anchorSetAt is timestamp &&
+        data.spendable is bool &&
+        data.archived is bool &&
+        (!('isDefault' in data) || data.isDefault is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMovement(data, uid) {
+      return data.keys().hasAll(['uid', 'date', 'type', 'toPotId', 'amountPaise', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'date', 'type', 'fromPotId', 'toPotId', 'amountPaise', 'note', 'createdAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        isValidIsoDate(data.date) &&
+        data.type is string &&
+        data.type in ['received', 'transfer'] &&
+        isValidId(data.toPotId) &&
+        (
+          (data.type == 'received' && !('fromPotId' in data)) ||
+          (data.type == 'transfer' && 'fromPotId' in data && isValidId(data.fromPotId) && data.fromPotId != data.toPotId)
+        ) &&
+        data.amountPaise is int &&
+        data.amountPaise >= 1 &&
+        data.amountPaise <= 100000000 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 100)) &&
+        data.createdAt is timestamp;
     }
 
     function isValidSettings(data, uid) {
@@ -84,6 +158,7 @@ service cloud.firestore {
           'favorites',
           'categoryRules',
           'learnedCategories',
+          'learnedPots',
           'setupCompleted',
           'createdAt',
           'updatedAt'
@@ -111,6 +186,7 @@ service cloud.firestore {
         (data.categoryRules.size() == 0 || data.categoryRules[0] is map) &&
         data.learnedCategories is map &&
         data.learnedCategories.size() <= 200 &&
+        (!('learnedPots' in data) || (data.learnedPots is map && data.learnedPots.size() <= 200)) &&
         (!('setupCompleted' in data) || data.setupCompleted is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -136,13 +212,53 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'amountNote', 'note', 'category', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'amountNote', 'category', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'note', 'category', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'category', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'item', 'amountPaise', 'amountNote', 'note', 'category', 'potId', 'updatedAt'])
         );
 
       allow delete: if isAllowedOwner(uid) && isValidId(uid) && isValidId(expenseId);
+    }
+
+    match /users/{uid}/pots/{potId} {
+      allow get: if isAllowedOwner(uid) && isValidId(uid) && isValidId(potId);
+      allow list: if isAllowedOwner(uid) && isValidId(uid);
+
+      allow create: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(potId) &&
+        isValidPot(incoming(), uid) &&
+        incoming().anchorSetAt == request.time &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(potId) &&
+        isValidPot(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['anchorBalancePaise', 'anchorDate', 'anchorSetAt', 'updatedAt']) && incoming().anchorSetAt == request.time) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'spendable', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+        );
+
+      allow delete: if false;
+    }
+
+    match /users/{uid}/movements/{movementId} {
+      allow get: if isAllowedOwner(uid) && isValidId(uid) && isValidId(movementId);
+      allow list: if isAllowedOwner(uid) && isValidId(uid);
+
+      allow create: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(movementId) &&
+        isValidMovement(incoming(), uid) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAllowedOwner(uid) && isValidId(uid) && isValidId(movementId);
     }
 
     match /users/{uid}/settings/{settingId} {
@@ -165,6 +281,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly(['learnedCategories', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['learnedPots', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['learnedCategories', 'learnedPots', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudgetPaise', 'cycleStartDay', 'setupCompleted', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['setupCompleted', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'updatedAt']) ||

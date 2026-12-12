@@ -35,6 +35,7 @@ export interface KharchaBackupExpense {
   amountNote?: string;
   note?: string;
   category: string;
+  potId?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -131,6 +132,7 @@ export function buildBackupPayload(
       ...(expense.amountNote ? { amountNote: expense.amountNote } : {}),
       ...(expense.note ? { note: expense.note } : {}),
       category: expense.category,
+      ...(expense.potId ? { potId: expense.potId } : {}),
       createdAt: expense.createdAt,
       updatedAt: expense.updatedAt,
     })),
@@ -333,6 +335,11 @@ export function parseBackupJson(rawText: string, todayIst?: string): ParseBackup
         ? Array.from(exp.note.trim()).slice(0, MAX_NOTE_LENGTH).join('')
         : undefined;
 
+    const potId =
+      typeof exp.potId === 'string' && VALID_DOC_ID_RE.test(exp.potId)
+        ? exp.potId
+        : undefined;
+
     expenses.push({
       id,
       date,
@@ -341,6 +348,7 @@ export function parseBackupJson(rawText: string, todayIst?: string): ParseBackup
       ...(amountNote ? { amountNote } : {}),
       ...(note ? { note } : {}),
       category,
+      ...(potId ? { potId } : {}),
       createdAt: typeof exp.createdAt === 'string' ? exp.createdAt : undefined,
       updatedAt: typeof exp.updatedAt === 'string' ? exp.updatedAt : undefined,
     });

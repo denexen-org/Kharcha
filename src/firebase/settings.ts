@@ -17,6 +17,7 @@ import {
   type ExpenseCategory,
   type FavoriteItem,
   type LearnedCategoryMap,
+  type LearnedPotMap,
   type UserSettings,
 } from '../types/models';
 import { SAMPLE_FAVORITES } from '../data/sampleData';
@@ -47,6 +48,7 @@ export function buildDefaultSettings(uid: string): UserSettings {
     favorites: SAMPLE_FAVORITES,
     categoryRules: SEED_CATEGORY_RULES,
     learnedCategories: {},
+    learnedPots: {},
     setupCompleted: false,
   };
 }
@@ -154,6 +156,23 @@ function sanitizeLearnedCategories(raw: unknown): LearnedCategoryMap {
   return result;
 }
 
+function sanitizeLearnedPots(raw: unknown): LearnedPotMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: LearnedPotMap = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, MAX_LEARNED_CATEGORIES);
+  for (const [key, value] of entries) {
+    const cleanKey = key.trim().toLowerCase().slice(0, 60);
+    if (
+      cleanKey &&
+      typeof value === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(value)
+    ) {
+      result[cleanKey] = value;
+    }
+  }
+  return result;
+}
+
 function parseSettingsDoc(uid: string, data: Record<string, unknown>): UserSettings {
   const defaults = buildDefaultSettings(uid);
   const monthlyBudgetPaise =
@@ -174,6 +193,7 @@ function parseSettingsDoc(uid: string, data: Record<string, unknown>): UserSetti
     favorites: sanitizeFavorites(data.favorites),
     categoryRules: sanitizeCategoryRules(data.categoryRules),
     learnedCategories: sanitizeLearnedCategories(data.learnedCategories),
+    learnedPots: sanitizeLearnedPots(data.learnedPots),
     setupCompleted: data.setupCompleted === true,
   };
 }
@@ -247,6 +267,24 @@ export async function updateLearnedCategoriesDoc(
   try {
     await updateDoc(ref, {
       learnedCategories: bounded,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateLearnedPotsDoc(
+  uid: string,
+  learnedPots: LearnedPotMap
+): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+  const bounded = sanitizeLearnedPots(learnedPots);
+
+  try {
+    await updateDoc(ref, {
+      learnedPots: bounded,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -353,7 +391,7 @@ export async function updateFavoritesDoc(
 
 export async function restoreUserSettingsDoc(
   uid: string,
-  restored: Omit<UserSettings, 'uid' | 'setupCompleted'>
+  restored: Omit<UserSettings, 'uid' | 'setupCompleted' | 'learnedPots'>
 ): Promise<void> {
   const path = settingsDocPath(uid);
   const ref = doc(db, 'users', uid, 'settings', 'main');

@@ -62,21 +62,37 @@ function getErrorMessage(error: unknown): string {
   return String(error ?? '');
 }
 
-export function getFriendlyAuthError(error: unknown): string {
+export function getFriendlyAuthError(error: unknown, isIosStandalone = false): string {
   const code = getErrorCode(error);
   const message = getErrorMessage(error).toLowerCase();
 
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/redirect-cancelled-by-user'
+  ) {
     return 'Sign-in was cancelled. Tap Continue with Google whenever you are ready.';
   }
   if (code === 'auth/popup-blocked') {
+    if (isIosStandalone) {
+      return 'iPhone blocked the Google sign-in window. Tap "Try full-page sign-in" below, or open kharcha-daily.vercel.app in Safari.';
+    }
     return 'Your browser blocked the Google sign-in popup. Allow popups for this page and try again.';
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    if (isIosStandalone) {
+      return 'Popup sign-in is not supported in this iPhone view. Tap "Try full-page sign-in" below, or open kharcha-daily.vercel.app in Safari.';
+    }
+    return 'Sign-in is not supported in this browser window. Try opening Kharcha in Safari or Chrome.';
   }
   if (code === 'auth/network-request-failed' || message.includes('network')) {
     return 'No internet connection. Check your connection and try signing in again.';
   }
   if (code === 'auth/unauthorized-domain') {
     return 'This domain is not authorized for Google sign-in yet. Check your Firebase Auth settings.';
+  }
+  if (isIosStandalone) {
+    return 'Could not complete Google sign-in inside the Home Screen app. Try "Try full-page sign-in" below, or open kharcha-daily.vercel.app in Safari.';
   }
   return 'Could not sign in with Google right now. Please try again.';
 }

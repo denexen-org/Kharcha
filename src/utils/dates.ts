@@ -165,6 +165,17 @@ export function isDateInRange(isoDate: string, startDate: string, endDate: strin
 }
 
 /**
+ * Returns the calendar date immediately preceding isoDate ("YYYY-MM-DD").
+ */
+export function getPreviousIsoDate(isoDate: string): string {
+  const parts = parseIsoParts(isoDate);
+  if (!parts) return isoDate;
+  const prevMs = Date.UTC(parts.year, parts.month - 1, parts.day) - 86_400_000;
+  const prev = new Date(prevMs);
+  return toIsoDate(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate());
+}
+
+/**
  * Formats a "YYYY-MM-DD" string into a friendly readable date like "Fri, 27 Nov 2026".
  */
 export function formatDisplayDate(isoDate: string): string {

@@ -7,6 +7,8 @@ interface ExpenseListProps {
   expenses: Expense[];
   selectedDate: string;
   todayDate: string;
+  potNameById?: Map<string, string>;
+  defaultPotId?: string | null;
   onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (expense: Expense) => void;
   onResetToToday: () => void;
@@ -16,6 +18,8 @@ export function ExpenseList({
   expenses,
   selectedDate,
   todayDate,
+  potNameById,
+  defaultPotId,
   onEditExpense,
   onDeleteExpense,
   onResetToToday,
@@ -85,6 +89,16 @@ export function ExpenseList({
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 min-w-0 truncate">
                     <span className="shrink-0">{expense.category}</span>
+                    {expense.potId &&
+                      expense.potId !== defaultPotId &&
+                      potNameById?.get(expense.potId) && (
+                        <>
+                          <span aria-hidden="true" className="shrink-0">·</span>
+                          <span className="shrink-0 font-medium text-teal-700 dark:text-teal-400">
+                            {potNameById.get(expense.potId)}
+                          </span>
+                        </>
+                      )}
                     {expense.amountNote && (
                       <>
                         <span aria-hidden="true" className="shrink-0">·</span>

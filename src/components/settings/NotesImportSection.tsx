@@ -216,7 +216,7 @@ export function NotesImportSection({
                 setImportResult(null);
                 setImportError(null);
               }}
-              className="min-h-[36px] px-2 inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
+              className="min-h-[44px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
             >
               <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Try sample</span>
@@ -268,7 +268,7 @@ export function NotesImportSection({
               <button
                 type="button"
                 onClick={handleToggleAll}
-                className="min-h-[36px] px-2 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
+                className="min-h-[44px] px-2.5 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
               >
                 {allSelected ? 'Untick all' : 'Select all'}
               </button>

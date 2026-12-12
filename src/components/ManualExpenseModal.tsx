@@ -5,12 +5,15 @@ import {
   type CategoryRule,
   type ExpenseCategory,
   type LearnedCategoryMap,
+  type LearnedPotMap,
+  type MoneyPot,
 } from '../types/models';
 import {
   CONFIRM_THRESHOLD_PAISE,
   MAX_ITEM_LENGTH,
   formatItemName,
   inferExpenseCategory,
+  normalizeItemKey,
 } from '../lib/parseExpense';
 import {
   isDateMoreThanOneDayInFuture,
@@ -26,6 +29,7 @@ export interface ManualExpenseSubmission {
   category: ExpenseCategory;
   date: string;
   note?: string;
+  potId?: string;
 }
 
 interface ManualExpenseModalProps {
@@ -36,6 +40,9 @@ interface ManualExpenseModalProps {
   availableCategories: ExpenseCategory[];
   categoryRules: CategoryRule[];
   learnedCategories: LearnedCategoryMap;
+  activePots?: MoneyPot[];
+  defaultPotId?: string | null;
+  learnedPots?: LearnedPotMap;
   onSaveExpense: (submission: ManualExpenseSubmission) => void;
   onClose: () => void;
 }
@@ -92,6 +99,26 @@ function pickInitialCategory(
   return inferred || fallback;
 }
 
+function pickInitialPotId(
+  itemName: string,
+  activePots: MoneyPot[],
+  defaultPotId: string | null | undefined,
+  learnedPots: LearnedPotMap | undefined
+): string {
+  if (activePots.length === 0) return '';
+  const key = normalizeItemKey(itemName);
+  if (key && learnedPots && learnedPots[key]) {
+    const learnedId = learnedPots[key];
+    if (activePots.some((pot) => pot.id === learnedId)) {
+      return learnedId;
+    }
+  }
+  if (defaultPotId && activePots.some((pot) => pot.id === defaultPotId)) {
+    return defaultPotId;
+  }
+  return activePots[0].id;
+}
+
 export function ManualExpenseModal({
   todayDate,
   defaultDate,
@@ -100,6 +127,9 @@ export function ManualExpenseModal({
   availableCategories,
   categoryRules,
   learnedCategories,
+  activePots = [],
+  defaultPotId = null,
+  learnedPots,
   onSaveExpense,
   onClose,
 }: ManualExpenseModalProps) {
@@ -109,6 +139,10 @@ export function ManualExpenseModal({
     pickInitialCategory(initialItem, availableCategories, categoryRules, learnedCategories)
   );
   const [categoryLocked, setCategoryLocked] = useState<boolean>(false);
+  const [potInput, setPotInput] = useState<string>(() =>
+    pickInitialPotId(initialItem, activePots, defaultPotId, learnedPots)
+  );
+  const [potLocked, setPotLocked] = useState<boolean>(false);
   const [dateInput, setDateInput] = useState<string>(defaultDate);
   const [noteInput, setNoteInput] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -162,6 +196,10 @@ export function ManualExpenseModal({
       );
       setCategoryInput(inferred);
     }
+
+    if (!potLocked && activePots.length > 0) {
+      setPotInput(pickInitialPotId(nextValue, activePots, defaultPotId, learnedPots));
+    }
   };
 
   const validateAllFields = (): ManualExpenseSubmission | null => {
@@ -202,12 +240,18 @@ export function ManualExpenseModal({
       return null;
     }
 
+    const resolvedPotId =
+      activePots.length > 0 && potInput
+        ? potInput
+        : undefined;
+
     return {
       item: formattedItem,
       amountPaise: parsedAmount.paise,
       category: categoryInput || 'Other',
       date: dateInput,
       note: trimmedNote || undefined,
+      potId: resolvedPotId,
     };
   };
 
@@ -480,6 +524,39 @@ export function ManualExpenseModal({
                 ))}
               </select>
             </div>
+
+            {/* Paid from pot (only shown when money pots are set up) */}
+            {activePots.length > 0 && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="manual-expense-pot"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Paid from
+                </label>
+                <select
+                  id="manual-expense-pot"
+                  value={potInput}
+                  onFocus={(event) => keepInputVisibleOnMobile(event.currentTarget)}
+                  onChange={(event) => {
+                    setPotInput(event.target.value);
+                    setPotLocked(true);
+                  }}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-50 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20 cursor-pointer"
+                >
+                  {activePots.map((pot) => (
+                    <option
+                      key={pot.id}
+                      value={pot.id}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      {pot.name}
+                      {pot.id === defaultPotId ? ' (Default)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Optional Note */}
             <div className="space-y-1.5">

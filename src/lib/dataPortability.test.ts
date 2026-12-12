@@ -57,6 +57,7 @@ const SAMPLE_SETTINGS: UserSettings = {
   ],
   categoryRules: [{ keyword: 'milk', category: 'Groceries' }],
   learnedCategories: { poha: 'Mess & Meals' },
+  learnedPots: {},
   setupCompleted: true,
 };
 

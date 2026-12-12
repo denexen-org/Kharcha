@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Check, CloudOff, Loader2, RefreshCw } from 'lucide-react';
 import type { SyncStatus } from '../types/models';
 
 interface SyncStatusIndicatorProps {
@@ -13,6 +13,18 @@ export function SyncStatusIndicator({
   onRetry,
 }: SyncStatusIndicatorProps) {
   if (status === 'idle') return null;
+
+  if (status === 'offline-pending') {
+    return (
+      <span
+        data-testid="sync-status"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 whitespace-nowrap"
+      >
+        <CloudOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>Offline — will sync</span>
+      </span>
+    );
+  }
 
   if (status === 'saving') {
     return (

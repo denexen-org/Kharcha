@@ -86,6 +86,64 @@ export function validateBudgetRupeesInput(
 }
 
 /**
+ * Parses and validates a signed pot balance in rupees (-₹10,00,000 .. ₹10,00,000, up to 2 decimals).
+ */
+export function validateSignedBalanceRupeesInput(
+  rawText: string
+): { ok: true; paise: number } | { ok: false; error: string } {
+  const cleaned = rawText.trim().replace(/[₹,\s]+/g, '');
+  if (cleaned === '') {
+    return { ok: false, error: 'Please enter a balance in ₹ (use 0 if empty).' };
+  }
+  if (!/^-?\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+    return {
+      ok: false,
+      error: 'Enter a valid amount in ₹ with up to 2 decimals (e.g. 5000, 0, or -250.50).',
+    };
+  }
+  const rupees = Number(cleaned);
+  if (!Number.isFinite(rupees)) {
+    return { ok: false, error: 'Enter a valid balance in ₹.' };
+  }
+  const paise = Math.round(rupees * 100);
+  if (Math.abs(paise) > MAX_AMOUNT_PAISE) {
+    return { ok: false, error: 'Balance must be between -₹10,00,000 and ₹10,00,000.' };
+  }
+  return { ok: true, paise };
+}
+
+/**
+ * Parses and validates a strictly positive rupee amount (> 0, <= ₹10,00,000, up to 2 decimals).
+ */
+export function validatePositiveRupeesInput(
+  rawText: string
+): { ok: true; paise: number } | { ok: false; error: string } {
+  const cleaned = rawText.trim().replace(/[₹,\s]+/g, '');
+  if (!cleaned) {
+    return { ok: false, error: 'Please enter an amount in ₹.' };
+  }
+  if (cleaned.startsWith('-')) {
+    return { ok: false, error: 'Amount must be greater than ₹0.' };
+  }
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+    return {
+      ok: false,
+      error: 'Enter a valid amount with up to 2 decimals (e.g. 500 or 149.50).',
+    };
+  }
+  const rupees = Number(cleaned);
+  if (!Number.isFinite(rupees)) {
+    return { ok: false, error: 'Enter a valid amount in ₹.' };
+  }
+  const paise = Math.round(rupees * 100);
+  const capError = validateExpenseAmountPaise(paise);
+  if (capError) {
+    return { ok: false, error: capError };
+  }
+  return { ok: true, paise };
+}
+
+/**
  * Validates a cycle start day (integer 1..28).
  */
 export function validateCycleStartDayInput(
