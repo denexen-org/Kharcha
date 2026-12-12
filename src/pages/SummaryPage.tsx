@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Minus,
   PieChart,
   RotateCcw,
 } from 'lucide-react';
-import type { Expense } from '../types/models';
+import type { CategoryBudgetMap, Expense } from '../types/models';
 import {
   buildRecentBudgetCycles,
   formatDisplayDate,
   getBudgetCycleKey,
+  getPreviousBudgetCycle,
   type BudgetCycleRange,
 } from '../utils/dates';
 import { formatInr } from '../utils/money';
@@ -23,6 +28,10 @@ import {
   getMostFrequentItems,
   getTopBiggestExpenses,
 } from '../lib/summary';
+import {
+  computeCycleComparison,
+  evaluateCategoryBudgets,
+} from '../lib/spendingInsights';
 import { fetchExpensesForRange } from '../firebase/expenses';
 import { getFriendlyFirestoreMessage } from '../firebase/errors';
 
@@ -30,24 +39,39 @@ interface SummaryPageProps {
   uid: string;
   todayDate: string;
   monthlyBudgetPaise: number;
+  categoryBudgets: CategoryBudgetMap;
   currentCycle: BudgetCycleRange;
   currentCycleExpenses: Expense[];
   loadingCurrentCycle: boolean;
   currentCycleError?: string | null;
   onRetryCurrentCycle?: () => void;
+  cacheVersion?: number;
   applyOptimisticForRange: (base: Expense[], cycle: BudgetCycleRange) => Expense[];
   onEditExpense: (expense: Expense) => void;
+}
+
+function formatSignedDelta(deltaPaise: number): string {
+  if (deltaPaise === 0) return '₹0';
+  return `${deltaPaise > 0 ? '+' : '-'}${formatInr(Math.abs(deltaPaise))}`;
+}
+
+function formatSignedPercent(percent: number | null): string {
+  if (percent === null) return 'New';
+  if (percent === 0) return '0%';
+  return `${percent > 0 ? '+' : ''}${percent}%`;
 }
 
 export function SummaryPage({
   uid,
   todayDate,
   monthlyBudgetPaise,
+  categoryBudgets,
   currentCycle,
   currentCycleExpenses,
   loadingCurrentCycle,
   currentCycleError = null,
   onRetryCurrentCycle,
+  cacheVersion = 0,
   applyOptimisticForRange,
   onEditExpense,
 }: SummaryPageProps) {
@@ -57,6 +81,8 @@ export function SummaryPage({
   const [selectedCycleKey, setSelectedCycleKey] = useState<string>(currentCycleKey);
   const [olderCache, setOlderCache] = useState<Record<string, Expense[]>>({});
   const [loadingSelectedOlder, setLoadingSelectedOlder] = useState(false);
+  const [loadingPreviousCycle, setLoadingPreviousCycle] = useState(false);
+  const [previousCycleError, setPreviousCycleError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
@@ -64,8 +90,16 @@ export function SummaryPage({
   useEffect(() => {
     setSelectedCycleKey(currentCycleKey);
     setOlderCache({});
+    setPreviousCycleError(null);
     setSelectedDayIso(null);
   }, [uid, currentCycleKey]);
+
+  useEffect(() => {
+    if (cacheVersion > 0) {
+      setOlderCache({});
+      setPreviousCycleError(null);
+    }
+  }, [cacheVersion]);
 
   const selectedCycleIndex = Math.max(
     0,
@@ -73,6 +107,9 @@ export function SummaryPage({
   );
   const selectedCycle = cycleOptions[selectedCycleIndex] ?? currentCycle;
   const isCurrentCycle = getBudgetCycleKey(selectedCycle) === currentCycleKey;
+  const previousCycle = useMemo(() => getPreviousBudgetCycle(selectedCycle), [selectedCycle]);
+  const previousCycleKey = getBudgetCycleKey(previousCycle);
+  const isPreviousCurrentCycle = previousCycleKey === currentCycleKey;
 
   // Lazy-load older cycles ONLY when selected
   useEffect(() => {
@@ -110,6 +147,43 @@ export function SummaryPage({
     };
   }, [uid, isCurrentCycle, selectedCycle, olderCache, retryTick]);
 
+  // Lazy-load immediately preceding cycle once into olderCache for Cycle Comparison
+  useEffect(() => {
+    if (isPreviousCurrentCycle) {
+      setLoadingPreviousCycle(false);
+      setPreviousCycleError(null);
+      return;
+    }
+    if (olderCache[previousCycleKey] !== undefined) {
+      setLoadingPreviousCycle(false);
+      setPreviousCycleError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPreviousCycle(true);
+    setPreviousCycleError(null);
+
+    void fetchExpensesForRange(uid, previousCycle.startDate, previousCycle.endDate)
+      .then((items) => {
+        if (!cancelled) {
+          setOlderCache((prev) => ({ ...prev, [previousCycleKey]: items }));
+          setLoadingPreviousCycle(false);
+          setPreviousCycleError(null);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setLoadingPreviousCycle(false);
+          setPreviousCycleError(getFriendlyFirestoreMessage(error));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, isPreviousCurrentCycle, previousCycle, previousCycleKey, olderCache, retryTick]);
+
   const activeCycleExpenses = useMemo(() => {
     if (isCurrentCycle) {
       return currentCycleExpenses;
@@ -117,6 +191,21 @@ export function SummaryPage({
     const rawOlder = olderCache[getBudgetCycleKey(selectedCycle)] ?? [];
     return applyOptimisticForRange(rawOlder, selectedCycle);
   }, [isCurrentCycle, currentCycleExpenses, olderCache, selectedCycle, applyOptimisticForRange]);
+
+  const previousCycleExpenses = useMemo(() => {
+    if (isPreviousCurrentCycle) {
+      return currentCycleExpenses;
+    }
+    const rawPrev = olderCache[previousCycleKey] ?? [];
+    return applyOptimisticForRange(rawPrev, previousCycle);
+  }, [
+    isPreviousCurrentCycle,
+    currentCycleExpenses,
+    olderCache,
+    previousCycleKey,
+    previousCycle,
+    applyOptimisticForRange,
+  ]);
 
   const totalSpentPaise = useMemo(
     () => activeCycleExpenses.reduce((sum, item) => sum + item.amountPaise, 0),
@@ -137,6 +226,24 @@ export function SummaryPage({
   const categoryRows = useMemo(
     () => computeCategoryBreakdown(activeCycleExpenses),
     [activeCycleExpenses]
+  );
+
+  const categoryBudgetEval = useMemo(
+    () =>
+      evaluateCategoryBudgets({
+        expenses: activeCycleExpenses,
+        categoryBudgets,
+      }),
+    [activeCycleExpenses, categoryBudgets]
+  );
+
+  const cycleComparison = useMemo(
+    () =>
+      computeCycleComparison({
+        currentExpenses: activeCycleExpenses,
+        previousExpenses: previousCycleExpenses,
+      }),
+    [activeCycleExpenses, previousCycleExpenses]
   );
 
   const dailyPoints = useMemo(
@@ -372,6 +479,96 @@ export function SummaryPage({
         )}
       </section>
 
+      {/* Optional category budget progress bars */}
+      {categoryBudgetEval.rows.length > 0 && (
+        <section
+          aria-label="Category budgets"
+          data-testid="summary-category-budgets"
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Category budgets
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Optional limits per category (separate from your overall cycle budget)
+              </p>
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+              {categoryBudgetEval.rows.length} set
+            </span>
+          </div>
+
+          <ul className="space-y-3.5">
+            {categoryBudgetEval.rows.map((row) => {
+              const isOver = row.status === 'over';
+              const isWarning = row.status === 'warning';
+              const RowIcon = isOver
+                ? AlertCircle
+                : isWarning
+                  ? AlertTriangle
+                  : CheckCircle2;
+              const rowFillClass = isOver
+                ? 'bg-rose-600 dark:bg-rose-500'
+                : isWarning
+                  ? 'bg-amber-500 dark:bg-amber-400'
+                  : 'bg-teal-700 dark:bg-teal-500';
+              const rowToneClass = isOver
+                ? 'text-rose-700 dark:text-rose-400'
+                : isWarning
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-teal-700 dark:text-teal-400';
+
+              return (
+                <li key={row.category} className="space-y-1.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {row.category}
+                    </span>
+                    <span className="text-xs tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      <span className="font-semibold text-slate-900 dark:text-slate-50">
+                        {formatInr(row.spentPaise)}
+                      </span>{' '}
+                      / {formatInr(row.limitPaise)}
+                    </span>
+                  </div>
+
+                  <div
+                    role="progressbar"
+                    aria-label={`${row.category} budget progress`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.min(100, row.percentUsed)}
+                    aria-valuetext={`${row.category}: ${row.statusLabel}`}
+                    className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-200 ${rowFillClass}`}
+                      style={{
+                        width: `${Math.min(100, Math.max(row.spentPaise > 0 ? 3 : 0, row.progressPercent))}%`,
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className={`inline-flex items-center gap-1 font-semibold ${rowToneClass}`}>
+                      <RowIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{row.statusLabel}</span>
+                    </span>
+                    {!isOver && (
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        {formatInr(row.remainingPaise)} left
+                      </span>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {isLoading && activeCycleExpenses.length === 0 ? (
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 flex items-center justify-center gap-2.5 text-sm text-slate-600 dark:text-slate-400">
           <Loader2 className="w-4 h-4 animate-spin text-teal-700 dark:text-teal-400" aria-hidden="true" />
@@ -394,6 +591,144 @@ export function SummaryPage({
         </div>
       ) : (
         <>
+          {/* Cycle comparison: selected cycle vs previous cycle */}
+          <section
+            aria-label="Comparison with previous cycle"
+            data-testid="summary-cycle-comparison"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  vs {previousCycle.label}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {cycleComparison.hasPreviousData
+                    ? `Previous cycle total: ${formatInr(cycleComparison.previousTotalPaise)}`
+                    : `Comparing ${selectedCycle.label} with ${previousCycle.label}`}
+                </p>
+              </div>
+
+              {loadingPreviousCycle ? (
+                <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Loading previous…</span>
+                </span>
+              ) : cycleComparison.hasPreviousData ? (
+                <span
+                  data-testid="summary-comparison-total-delta"
+                  className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums whitespace-nowrap ${
+                    cycleComparison.totalDirection === 'up'
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : cycleComparison.totalDirection === 'down'
+                        ? 'text-teal-700 dark:text-teal-400'
+                        : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {cycleComparison.totalDirection === 'up' ? (
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : cycleComparison.totalDirection === 'down' ? (
+                    <ArrowDownRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Minus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {formatSignedDelta(cycleComparison.totalDeltaPaise)} (
+                    {formatSignedPercent(cycleComparison.totalPercentChange)})
+                  </span>
+                </span>
+              ) : null}
+            </div>
+
+            {loadingPreviousCycle ? null : previousCycleError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-400"
+              >
+                <span>Could not load {previousCycle.label} for comparison.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviousCycleError(null);
+                    setRetryTick((t) => t + 1);
+                  }}
+                  className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-xs font-semibold text-rose-800 dark:text-rose-200 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : !cycleComparison.hasPreviousData ? (
+              <p
+                data-testid="summary-comparison-empty"
+                className="text-xs text-slate-600 dark:text-slate-400"
+              >
+                No expenses in {previousCycle.label} yet to compare against.
+              </p>
+            ) : (
+              <>
+                {cycleComparison.biggestChanges.length > 0 && (
+                  <p
+                    data-testid="summary-biggest-changes"
+                    className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                  >
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Biggest changes:{' '}
+                    </span>
+                    {cycleComparison.biggestChanges
+                      .map(
+                        (row) =>
+                          `${row.category} ${formatSignedDelta(row.deltaPaise)} (${formatSignedPercent(row.percentChange)})`
+                      )
+                      .join(' · ')}
+                  </p>
+                )}
+
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {cycleComparison.categories.map((row) => {
+                    const deltaTone =
+                      row.direction === 'up'
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : row.direction === 'down'
+                          ? 'text-teal-700 dark:text-teal-400'
+                          : 'text-slate-500 dark:text-slate-400';
+
+                    return (
+                      <li
+                        key={row.category}
+                        className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {row.category}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formatInr(row.currentPaise)} vs {formatInr(row.previousPaise)}
+                          </p>
+                        </div>
+
+                        <span
+                          className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 ${deltaTone}`}
+                        >
+                          {row.direction === 'up' ? (
+                            <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          ) : row.direction === 'down' ? (
+                            <ArrowDownRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Minus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>
+                            {formatSignedDelta(row.deltaPaise)} ({formatSignedPercent(row.percentChange)})
+                          </span>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </section>
+
           {/* Category breakdown + Daily spending chart */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Category breakdown (sorted horizontal bars) */}

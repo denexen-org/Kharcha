@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type {
+  CategoryBudgetMap,
   Expense,
   FavoriteItem,
   LearnedCategoryMap,
@@ -9,18 +10,37 @@ import type {
   MoneyPot,
   MovementType,
   PotKind,
+  RecurringBill,
   SyncStatus,
   TabId,
   UserSettings,
 } from './types/models';
 import {
+  addDaysIso,
   getBudgetCycleRange,
   getPreviousIsoDate,
   getTodayIst,
   isDateInRange,
+  subtractDaysIso,
 } from './utils/dates';
 import { formatInr } from './utils/money';
 import { normalizeItemKey, type ParsedExpenseSuccess } from './lib/parseExpense';
+import {
+  AUTO_FAVORITES_WINDOW_DAYS,
+  buildHistoryItemStats,
+  computeAutoFavorites,
+  SMART_SUGGESTION_WINDOW_DAYS,
+  type DisplayFavoriteChip,
+} from './lib/historySuggestions';
+import {
+  BACKUP_NUDGE_SNOOZE_DAYS,
+  calculateSpendingPace,
+  evaluateCategoryBudgets,
+  evaluateRecurringBills,
+  shouldShowBackupNudge,
+  type EvaluatedRecurringBill,
+} from './lib/spendingInsights';
+import type { KharchaBackupSettings } from './lib/dataPortability';
 import {
   calculateBudgetAndMoneyMetrics,
   calculateMoneyOverview,
@@ -35,14 +55,35 @@ import {
   ensureDefaultSettings,
   restoreUserSettingsDoc,
   subscribeUserSettings,
+  updateAutoFavoritesEnabledDoc,
+  updateBackupNudgeSnoozedUntilDoc,
   updateBudgetAndCycleDoc,
   updateCategoriesDoc,
+  updateCategoryBudgetsDoc,
+  updateFavoritesAndHiddenDoc,
   updateFavoritesDoc,
+  updateHiddenAutoFavoritesDoc,
+  updateLastBackupAtDoc,
   updateLearnedCategoriesDoc,
   updateLearnedPotsDoc,
   updateSettingsAfterCategoryRenameDoc,
 } from './firebase/settings';
 import {
+  createRecurringBillDoc,
+  deleteRecurringBillDoc,
+  generateRecurringId,
+  markRecurringBillLoggedDoc,
+  markRecurringBillSkippedDoc,
+  renameCategoryAcrossRecurringBills,
+  restoreRecurringBillLastLoggedDoc,
+  setRecurringBillActiveDoc,
+  subscribeRecurringBills,
+  updateRecurringBillDoc,
+  type RecurringBillInput,
+} from './firebase/recurring';
+import {
+  batchCreateExpenses,
+  batchDeleteExpenses,
   createExpenseDoc,
   deleteExpenseDoc,
   fetchExpensesForRange,
@@ -76,6 +117,7 @@ import {
   ManualExpenseModal,
   type ManualExpenseSubmission,
 } from './components/ManualExpenseModal';
+import { RepeatDayModal } from './components/RepeatDayModal';
 import { SignInScreen } from './components/SignInScreen';
 import { UndoToast } from './components/UndoToast';
 import { TodayPage } from './pages/TodayPage';
@@ -90,6 +132,14 @@ const SAVED_BADGE_DURATION_MS = 2500;
 
 type UndoToastState =
   | { kind: 'added'; expenseId: string; message: string }
+  | {
+      kind: 'logged-recurring';
+      expenseId: string;
+      billId: string;
+      previousLastLoggedCycle: string | undefined;
+      message: string;
+    }
+  | { kind: 'repeated'; expenseIds: string[]; message: string }
   | { kind: 'deleted'; expense: Expense; message: string }
   | { kind: 'deleted-movement'; movement: MoneyMovement; message: string };
 
@@ -139,6 +189,7 @@ export default function App() {
   const [hasPendingExpenseWrites, setHasPendingExpenseWrites] = useState<boolean>(false);
   const [hasPendingPotWrites, setHasPendingPotWrites] = useState<boolean>(false);
   const [hasPendingMovementWrites, setHasPendingMovementWrites] = useState<boolean>(false);
+  const [hasPendingRecurringWrites, setHasPendingRecurringWrites] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<TabId>('today');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIst());
@@ -176,8 +227,17 @@ export default function App() {
     {}
   );
 
+  // Recurring monthly bills (users/{uid}/recurring/{id})
+  const [recurringBills, setRecurringBills] = useState<RecurringBill[]>([]);
+  const [loadingRecurring, setLoadingRecurring] = useState<boolean>(false);
+  const [recurringError, setRecurringError] = useState<string | null>(null);
+  const [recurringRetryTick, setRecurringRetryTick] = useState<number>(0);
+
   // In-memory cache for expenses dated between earliestAnchorDate and currentCycle.startDate - 1
   const [preCycleExpensesCache, setPreCycleExpensesCache] = useState<Record<string, Expense[]>>({});
+
+  // One-time bounded cache of prior expenses in the last 90 days (zero extra DB reads per keystroke)
+  const [recentHistoryCache, setRecentHistoryCache] = useState<Record<string, Expense[]>>({});
 
   // Optimistic local state overlays
   const [optimisticAdds, setOptimisticAdds] = useState<Record<string, Expense>>({});
@@ -187,12 +247,17 @@ export default function App() {
   const [inFlightCount, setInFlightCount] = useState<number>(0);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [olderCacheVersion, setOlderCacheVersion] = useState<number>(0);
 
-  // Shared Edit modal, Manual Add sheet, HowCalculated sheet & Undo toast
+  // Shared Edit modal, Manual Add sheet, Repeat Day sheet, HowCalculated sheet & Undo toast
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [manualAddState, setManualAddState] = useState<{
     initialItem: string;
     focusField: 'item' | 'amount';
+  } | null>(null);
+  const [repeatDayState, setRepeatDayState] = useState<{
+    sourceDate: string;
+    expenses: Expense[];
   } | null>(null);
   const [showHowCalculated, setShowHowCalculated] = useState<boolean>(false);
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
@@ -305,6 +370,50 @@ export default function App() {
     }, SAVED_BADGE_DURATION_MS);
   }, []);
 
+  /**
+   * With Firestore persistent local cache enabled, write promises do not resolve
+   * until the device reconnects even though the mutation is queued locally in
+   * IndexedDB and reflected immediately in local snapshot listeners. When offline,
+   * dispatch the write without hanging modal Save/Add buttons, while keeping full
+   * await + inline error reporting when online.
+   */
+  const commitWrite = useCallback(
+    async (
+      writePromise: Promise<unknown>,
+      options?: { onRollback?: () => void; markSaved?: boolean }
+    ): Promise<void> => {
+      const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (offlineNow) {
+        setSyncStatus('offline-pending');
+        setSyncError(null);
+        void writePromise
+          .then(() => {
+            if (options?.markSaved !== false) {
+              markSavedBriefly();
+            }
+          })
+          .catch((error) => {
+            options?.onRollback?.();
+            const friendly = getFriendlyFirestoreMessage(error);
+            setSyncStatus('error');
+            setSyncError(friendly);
+          });
+        return;
+      }
+
+      try {
+        await writePromise;
+        if (options?.markSaved !== false) {
+          markSavedBriefly();
+        }
+      } catch (error) {
+        options?.onRollback?.();
+        throw new Error(getFriendlyFirestoreMessage(error));
+      }
+    },
+    [markSavedBriefly]
+  );
+
   // Reset user-scoped state on sign-out or account switch
   useEffect(() => {
     if (!user) {
@@ -322,7 +431,11 @@ export default function App() {
       setMovementsError(null);
       setOptimisticMovementAdds({});
       setOptimisticMovementDeletes({});
+      setRecurringBills([]);
+      setLoadingRecurring(false);
+      setRecurringError(null);
       setPreCycleExpensesCache({});
+      setRecentHistoryCache({});
       setOptimisticAdds({});
       setOptimisticEdits({});
       setOptimisticDeletes({});
@@ -331,10 +444,12 @@ export default function App() {
       setHasPendingExpenseWrites(false);
       setHasPendingPotWrites(false);
       setHasPendingMovementWrites(false);
+      setHasPendingRecurringWrites(false);
       setSyncStatus('idle');
       setSyncError(null);
       setEditingExpense(null);
       setManualAddState(null);
+      setRepeatDayState(null);
       setShowHowCalculated(false);
       setActiveTab('today');
       setSelectedDate(getTodayIst());
@@ -481,6 +596,31 @@ export default function App() {
     return unsubscribe;
   }, [user, potsRetryTick]);
 
+  // Live listener on user's recurring bills (bounded to MAX_RECURRING_BILLS)
+  useEffect(() => {
+    if (!user) return;
+    setLoadingRecurring(true);
+    setRecurringError(null);
+
+    const unsubscribe = subscribeRecurringBills(
+      user.uid,
+      (liveBills) => {
+        setRecurringBills(liveBills);
+        setLoadingRecurring(false);
+        setRecurringError(null);
+      },
+      (error) => {
+        setLoadingRecurring(false);
+        setRecurringError(getFriendlyFirestoreMessage(error));
+      },
+      (meta) => {
+        setHasPendingRecurringWrites(meta.hasPendingWrites);
+      }
+    );
+
+    return unsubscribe;
+  }, [user, recurringRetryTick]);
+
   const earliestAnchorDate = useMemo(() => getEarliestAnchorDate(pots), [pots]);
 
   // Scoped movements listener: ONLY active when at least one non-archived pot exists, reading date >= earliestAnchorDate
@@ -564,6 +704,43 @@ export default function App() {
     };
   }, [user, preCycleGapRange, preCycleExpensesCache]);
 
+  // Bounded 90-day pre-cycle window for in-memory smart suggestions & 30-day auto favorites (fetched once, zero per-keystroke reads)
+  const history90dGapRange = useMemo(() => {
+    const startDate = subtractDaysIso(todayDate, SMART_SUGGESTION_WINDOW_DAYS - 1);
+    if (startDate >= currentCycle.startDate) return null;
+    const endDate = getPreviousIsoDate(currentCycle.startDate);
+    if (!endDate || endDate < startDate) return null;
+    return {
+      key: `${startDate}_${endDate}`,
+      startDate,
+      endDate,
+    };
+  }, [todayDate, currentCycle.startDate]);
+
+  useEffect(() => {
+    if (!user || !history90dGapRange) return;
+    if (recentHistoryCache[history90dGapRange.key] !== undefined) return;
+
+    let cancelled = false;
+    void fetchExpensesForRange(
+      user.uid,
+      history90dGapRange.startDate,
+      history90dGapRange.endDate
+    )
+      .then((items) => {
+        if (!cancelled) {
+          setRecentHistoryCache((prev) => ({ ...prev, [history90dGapRange.key]: items }));
+        }
+      })
+      .catch(() => {
+        // Non-blocking: live cycle expenses still power suggestions without surfacing spurious errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, history90dGapRange, recentHistoryCache]);
+
   const selectedDateInCurrentCycle = isDateInRange(
     selectedDate,
     currentCycle.startDate,
@@ -646,7 +823,15 @@ export default function App() {
                   [op.expense.date]: sortExpensesNewestFirst([op.expense, ...deduped]),
                 };
               });
+              setOptimisticAdds((prev) => {
+                if (!prev[op.expense.id]) return prev;
+                const next = { ...prev };
+                delete next[op.expense.id];
+                return next;
+              });
               setPreCycleExpensesCache({});
+              setRecentHistoryCache({});
+              setOlderCacheVersion((v) => v + 1);
             }
           } else if (op.kind === 'edit') {
             const promises: Promise<void>[] = [
@@ -679,6 +864,8 @@ export default function App() {
               return changed ? next : prev;
             });
             setPreCycleExpensesCache({});
+            setRecentHistoryCache({});
+            setOlderCacheVersion((v) => v + 1);
           } else if (op.kind === 'delete') {
             await deleteExpenseDoc(uid, op.expenseId);
             setOutOfCycleExpenses((prev) => {
@@ -692,6 +879,8 @@ export default function App() {
               return changed ? next : prev;
             });
             setPreCycleExpensesCache({});
+            setRecentHistoryCache({});
+            setOlderCacheVersion((v) => v + 1);
           }
         });
 
@@ -754,6 +943,51 @@ export default function App() {
     [applyOptimisticForRange, cycleExpenses, currentCycle]
   );
 
+  // Combined in-memory 90-day expense pool (current live cycle + one-time cached prior days)
+  const expensesLast90Days = useMemo(() => {
+    const byId = new Map<string, Expense>();
+    if (history90dGapRange) {
+      const priorBase = recentHistoryCache[history90dGapRange.key] ?? [];
+      const mergedPrior = applyOptimisticForRange(priorBase, {
+        startDate: history90dGapRange.startDate,
+        endDate: history90dGapRange.endDate,
+      });
+      for (const item of mergedPrior) {
+        byId.set(item.id, item);
+      }
+    }
+    for (const item of mergedCycleExpenses) {
+      byId.set(item.id, item);
+    }
+    return Array.from(byId.values());
+  }, [history90dGapRange, recentHistoryCache, applyOptimisticForRange, mergedCycleExpenses]);
+
+  const historyStats90d = useMemo(
+    () => buildHistoryItemStats(expensesLast90Days, todayDate, SMART_SUGGESTION_WINDOW_DAYS),
+    [expensesLast90Days, todayDate]
+  );
+
+  const historyStats30d = useMemo(
+    () => buildHistoryItemStats(expensesLast90Days, todayDate, AUTO_FAVORITES_WINDOW_DAYS),
+    [expensesLast90Days, todayDate]
+  );
+
+  const autoFavoritesState = useMemo(
+    () =>
+      computeAutoFavorites({
+        stats30d: historyStats30d,
+        pinnedFavorites: settings.favorites,
+        hiddenKeys: settings.hiddenAutoFavorites,
+        autoFavoritesEnabled: settings.autoFavoritesEnabled,
+      }),
+    [
+      historyStats30d,
+      settings.favorites,
+      settings.hiddenAutoFavorites,
+      settings.autoFavoritesEnabled,
+    ]
+  );
+
   const cycleSpentPaise = useMemo(
     () => mergedCycleExpenses.reduce((sum, item) => sum + item.amountPaise, 0),
     [mergedCycleExpenses]
@@ -812,6 +1046,18 @@ export default function App() {
     [moneyOverview.activePotBalances]
   );
 
+  const activePotIdSet = useMemo(() => new Set(activePots.map((pot) => pot.id)), [activePots]);
+
+  const resolveActiveNonDefaultPotId = useCallback(
+    (candidatePotId?: string): string | undefined => {
+      if (!candidatePotId) return undefined;
+      if (!activePotIdSet.has(candidatePotId)) return undefined;
+      if (candidatePotId === moneyOverview.defaultPotId) return undefined;
+      return candidatePotId;
+    },
+    [activePotIdSet, moneyOverview.defaultPotId]
+  );
+
   const potNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const pot of pots) {
@@ -830,6 +1076,62 @@ export default function App() {
         moneyOverview,
       }),
     [settings.monthlyBudgetPaise, cycleSpentPaise, currentCycle, todayDate, moneyOverview]
+  );
+
+  const spendingPace = useMemo(
+    () =>
+      calculateSpendingPace({
+        expenses: expensesLast90Days,
+        cycle: currentCycle,
+        todayDate,
+        spentCyclePaise: cycleSpentPaise,
+        monthlyBudgetPaise: settings.monthlyBudgetPaise,
+        daysLeft: budgetMetrics.daysLeft,
+      }),
+    [
+      expensesLast90Days,
+      currentCycle,
+      todayDate,
+      cycleSpentPaise,
+      settings.monthlyBudgetPaise,
+      budgetMetrics.daysLeft,
+    ]
+  );
+
+  const categoryBudgetEval = useMemo(
+    () =>
+      evaluateCategoryBudgets({
+        expenses: mergedCycleExpenses,
+        categoryBudgets: settings.categoryBudgets,
+      }),
+    [mergedCycleExpenses, settings.categoryBudgets]
+  );
+
+  const recurringEval = useMemo(
+    () =>
+      evaluateRecurringBills({
+        bills: recurringBills,
+        cycle: currentCycle,
+        todayDate,
+      }),
+    [recurringBills, currentCycle, todayDate]
+  );
+
+  const backupNudge = useMemo(
+    () =>
+      shouldShowBackupNudge({
+        todayDate,
+        lastBackupAt: settings.lastBackupAt,
+        backupNudgeSnoozedUntil: settings.backupNudgeSnoozedUntil,
+        hasExpenses: settingsLoaded && expensesLast90Days.length > 0,
+      }),
+    [
+      todayDate,
+      settings.lastBackupAt,
+      settings.backupNudgeSnoozedUntil,
+      settingsLoaded,
+      expensesLast90Days.length,
+    ]
   );
 
   const visibleCategoryNames = useMemo(
@@ -939,12 +1241,15 @@ export default function App() {
   };
 
   const handleAddExpense = (parsed: ParsedExpenseSuccess) => {
+    const key = normalizeItemKey(parsed.item);
+    const learnedPotId = key ? settings.learnedPots[key] : undefined;
     createAndPersistExpense({
       date: selectedDate,
       item: parsed.item,
       amountPaise: parsed.amountPaise,
       amountNote: parsed.amountNote,
       category: parsed.category,
+      potId: resolveActiveNonDefaultPotId(learnedPotId),
     });
   };
 
@@ -966,10 +1271,7 @@ export default function App() {
       amountPaise: submission.amountPaise,
       note: submission.note,
       category: submission.category,
-      potId:
-        submission.potId && submission.potId !== moneyOverview.defaultPotId
-          ? submission.potId
-          : undefined,
+      potId: resolveActiveNonDefaultPotId(submission.potId),
       nextLearnedPots,
     });
     if (submission.date !== selectedDate) {
@@ -987,11 +1289,14 @@ export default function App() {
     });
   };
 
-  const handleSelectFavorite = (favorite: FavoriteItem) => {
+  const handleSelectFavorite = (favorite: DisplayFavoriteChip) => {
     if (!user) return;
     const now = new Date().toISOString();
     const key = normalizeItemKey(favorite.label);
     const category = settings.learnedCategories[key] ?? favorite.category;
+    const potId = resolveActiveNonDefaultPotId(
+      (key ? settings.learnedPots[key] : undefined) ?? favorite.potId
+    );
     const id = generateExpenseId(user.uid);
 
     const newExpense: Expense = {
@@ -1000,6 +1305,7 @@ export default function App() {
       item: favorite.label,
       amountPaise: favorite.defaultAmountPaise,
       category,
+      potId,
       createdAt: now,
       updatedAt: now,
     };
@@ -1017,6 +1323,139 @@ export default function App() {
       expenseId: id,
       message: `Added ${favorite.label} · ${formatInr(favorite.defaultAmountPaise)}`,
     });
+  };
+
+  const handleOpenRepeatDay = (sourceDate: string, expenses: Expense[]) => {
+    if (expenses.length === 0) return;
+    setRepeatDayState({ sourceDate, expenses });
+  };
+
+  const handleConfirmRepeatDay = async (
+    targetDate: string,
+    selectedExpenses: Expense[]
+  ): Promise<void> => {
+    if (!user || selectedExpenses.length === 0) return;
+
+    const nowMs = Date.now();
+    const createdExpenses: Expense[] = selectedExpenses.map((source, index) => {
+      const id = generateExpenseId(user.uid);
+      const ts = new Date(nowMs + index).toISOString();
+      return {
+        id,
+        date: targetDate,
+        item: source.item,
+        amountPaise: source.amountPaise,
+        amountNote: source.amountNote,
+        note: source.note,
+        category: source.category,
+        potId: resolveActiveNonDefaultPotId(source.potId),
+        createdAt: ts,
+        updatedAt: ts,
+      };
+    });
+
+    const createdIds = createdExpenses.map((expense) => expense.id);
+    const totalPaise = createdExpenses.reduce((sum, expense) => sum + expense.amountPaise, 0);
+
+    setOptimisticAdds((prev) => {
+      const next = { ...prev };
+      for (const expense of createdExpenses) {
+        next[expense.id] = expense;
+      }
+      return next;
+    });
+
+    if (activeTab === 'today' && targetDate !== selectedDate) {
+      setSelectedDate(targetDate);
+    }
+
+    const rollbackRepeat = () => {
+      setOptimisticAdds((prev) => {
+        const next = { ...prev };
+        for (const id of createdIds) {
+          delete next[id];
+        }
+        return next;
+      });
+    };
+
+    const finalizeOutOfCycle = () => {
+      if (!isDateInRange(targetDate, currentCycle.startDate, currentCycle.endDate)) {
+        setOutOfCycleExpenses((prev) => {
+          const existing = prev[targetDate] ?? [];
+          const idSet = new Set(createdIds);
+          const deduped = existing.filter((e) => !idSet.has(e.id));
+          return {
+            ...prev,
+            [targetDate]: sortExpensesNewestFirst([...createdExpenses, ...deduped]),
+          };
+        });
+        setPreCycleExpensesCache({});
+        setRecentHistoryCache({});
+        setOlderCacheVersion((v) => v + 1);
+      }
+    };
+
+    const writePromise = batchCreateExpenses(
+      user.uid,
+      createdExpenses.map((expense) => ({
+        id: expense.id,
+        date: expense.date,
+        item: expense.item,
+        amountPaise: expense.amountPaise,
+        amountNote: expense.amountNote,
+        note: expense.note,
+        category: expense.category,
+        potId: expense.potId,
+      }))
+    );
+
+    const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+    setInFlightCount((c) => c + 1);
+    setSyncStatus(offlineNow ? 'offline-pending' : 'saving');
+    setSyncError(null);
+
+    if (offlineNow) {
+      finalizeOutOfCycle();
+      showUndoToast({
+        kind: 'repeated',
+        expenseIds: createdIds,
+        message: `Added ${createdExpenses.length} ${createdExpenses.length === 1 ? 'expense' : 'expenses'} · ${formatInr(totalPaise)}`,
+      });
+      void writePromise
+        .then(() => {
+          markSavedBriefly();
+        })
+        .catch((error) => {
+          rollbackRepeat();
+          const friendly = getFriendlyFirestoreMessage(error);
+          setSyncStatus('error');
+          setSyncError(friendly);
+        })
+        .finally(() => {
+          setInFlightCount((prevCount) => Math.max(0, prevCount - 1));
+        });
+      return;
+    }
+
+    try {
+      await writePromise;
+      finalizeOutOfCycle();
+      markSavedBriefly();
+      showUndoToast({
+        kind: 'repeated',
+        expenseIds: createdIds,
+        message: `Added ${createdExpenses.length} ${createdExpenses.length === 1 ? 'expense' : 'expenses'} · ${formatInr(totalPaise)}`,
+      });
+    } catch (error) {
+      rollbackRepeat();
+      const friendly = getFriendlyFirestoreMessage(error);
+      setSyncStatus('error');
+      setSyncError(friendly);
+      throw new Error(friendly);
+    } finally {
+      setInFlightCount((prevCount) => Math.max(0, prevCount - 1));
+    }
   };
 
   const handleSaveEditedExpense = (
@@ -1119,6 +1558,87 @@ export default function App() {
           kind: 'delete',
         });
       }
+    } else if (currentToast.kind === 'logged-recurring') {
+      const targetId = currentToast.expenseId;
+      const existing =
+        optimisticAdds[targetId] ??
+        cycleExpenses.find((e) => e.id === targetId);
+      if (existing) {
+        handleDeleteExpense(existing, false);
+      } else {
+        setOptimisticDeletes((prev) => ({ ...prev, [targetId]: true }));
+        void executeAndFinalize(user.uid, {
+          id: `delete-${targetId}-${Date.now()}`,
+          expenseId: targetId,
+          kind: 'delete',
+        });
+      }
+      setRecurringBills((prev) =>
+        prev.map((bill) =>
+          bill.id === currentToast.billId
+            ? { ...bill, lastLoggedCycle: currentToast.previousLastLoggedCycle }
+            : bill
+        )
+      );
+      void restoreRecurringBillLastLoggedDoc(
+        user.uid,
+        currentToast.billId,
+        currentToast.previousLastLoggedCycle
+      ).catch((error) => {
+        setSyncStatus('error');
+        setSyncError(getFriendlyFirestoreMessage(error));
+      });
+    } else if (currentToast.kind === 'repeated') {
+      const targetIds = currentToast.expenseIds;
+      const targetIdSet = new Set(targetIds);
+      setOptimisticDeletes((prev) => {
+        const next = { ...prev };
+        for (const id of targetIds) next[id] = true;
+        return next;
+      });
+      setOptimisticAdds((prev) => {
+        const next = { ...prev };
+        for (const id of targetIds) delete next[id];
+        return next;
+      });
+      setOptimisticEdits((prev) => {
+        const next = { ...prev };
+        for (const id of targetIds) delete next[id];
+        return next;
+      });
+      setOutOfCycleExpenses((prev) => {
+        let changed = false;
+        const next: Record<string, Expense[]> = {};
+        for (const [dateKey, list] of Object.entries(prev)) {
+          const filtered = list.filter((e) => !targetIdSet.has(e.id));
+          if (filtered.length !== list.length) changed = true;
+          next[dateKey] = filtered;
+        }
+        return changed ? next : prev;
+      });
+      setPreCycleExpensesCache({});
+      setRecentHistoryCache({});
+
+      setInFlightCount((c) => c + 1);
+      setSyncStatus(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'offline-pending' : 'saving'
+      );
+      void batchDeleteExpenses(user.uid, targetIds)
+        .then(() => {
+          markSavedBriefly();
+        })
+        .catch((error) => {
+          setOptimisticDeletes((prev) => {
+            const next = { ...prev };
+            for (const id of targetIds) delete next[id];
+            return next;
+          });
+          setSyncStatus('error');
+          setSyncError(getFriendlyFirestoreMessage(error));
+        })
+        .finally(() => {
+          setInFlightCount((prevCount) => Math.max(0, prevCount - 1));
+        });
     } else if (currentToast.kind === 'deleted') {
       const restored = currentToast.expense;
       setOptimisticDeletes((prev) => {
@@ -1171,8 +1691,8 @@ export default function App() {
     }>
   ): Promise<void> => {
     if (!user) return;
-    try {
-      await createPotsBatch(
+    await commitWrite(
+      createPotsBatch(
         user.uid,
         presets.map((preset) => ({
           id: generatePotId(user.uid),
@@ -1183,11 +1703,8 @@ export default function App() {
           anchorDate: todayDate,
           isDefault: preset.isDefault,
         }))
-      );
-      markSavedBriefly();
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+      )
+    );
   };
 
   const handleCreatePot = async (input: {
@@ -1197,8 +1714,8 @@ export default function App() {
     anchorBalancePaise: number;
   }): Promise<void> => {
     if (!user) return;
-    try {
-      await createPotDoc(user.uid, {
+    await commitWrite(
+      createPotDoc(user.uid, {
         id: generatePotId(user.uid),
         name: input.name,
         kind: input.kind,
@@ -1206,11 +1723,8 @@ export default function App() {
         anchorBalancePaise: input.anchorBalancePaise,
         anchorDate: todayDate,
         isDefault: pots.length === 0 ? true : undefined,
-      });
-      markSavedBriefly();
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+      })
+    );
   };
 
   const handleReanchorPot = async (
@@ -1218,12 +1732,7 @@ export default function App() {
     newAnchorBalancePaise: number
   ): Promise<void> => {
     if (!user) return;
-    try {
-      await reanchorPotDoc(user.uid, potId, newAnchorBalancePaise, todayDate);
-      markSavedBriefly();
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(reanchorPotDoc(user.uid, potId, newAnchorBalancePaise, todayDate));
   };
 
   const handleEditPot = async (
@@ -1231,22 +1740,12 @@ export default function App() {
     patch: { name: string; kind: PotKind; spendable: boolean }
   ): Promise<void> => {
     if (!user) return;
-    try {
-      await editPotMetaDoc(user.uid, potId, patch);
-      markSavedBriefly();
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(editPotMetaDoc(user.uid, potId, patch));
   };
 
   const handleToggleArchivePot = async (potId: string, archived: boolean): Promise<void> => {
     if (!user) return;
-    try {
-      await setPotArchivedDoc(user.uid, potId, archived);
-      markSavedBriefly();
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(setPotArchivedDoc(user.uid, potId, archived));
   };
 
   const handleCreateMovement = async (input: {
@@ -1271,17 +1770,15 @@ export default function App() {
     };
 
     setOptimisticMovementAdds((prev) => ({ ...prev, [id]: movement }));
-    try {
-      await createMovementDoc(user.uid, movement);
-      markSavedBriefly();
-    } catch (error) {
-      setOptimisticMovementAdds((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(createMovementDoc(user.uid, movement), {
+      onRollback: () => {
+        setOptimisticMovementAdds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      },
+    });
   };
 
   const handleDeleteMovement = (movement: MoneyMovement) => {
@@ -1332,21 +1829,15 @@ export default function App() {
       cycleStartDay,
       setupCompleted: true,
     }));
-    try {
-      await updateBudgetAndCycleDoc(user.uid, monthlyBudgetPaise, cycleStartDay);
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(updateBudgetAndCycleDoc(user.uid, monthlyBudgetPaise, cycleStartDay), {
+      markSaved: false,
+    });
   };
 
   const handleSkipFirstRunSetup = async (): Promise<void> => {
     if (!user) return;
     setSettings((prev) => ({ ...prev, setupCompleted: true }));
-    try {
-      await dismissFirstRunSetupDoc(user.uid);
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(dismissFirstRunSetupDoc(user.uid), { markSaved: false });
   };
 
   const handleAddCategory = async (name: string): Promise<void> => {
@@ -1359,11 +1850,7 @@ export default function App() {
       nextCategories.push({ name, hidden: false });
     }
     setSettings((prev) => ({ ...prev, categories: nextCategories }));
-    try {
-      await updateCategoriesDoc(user.uid, nextCategories);
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(updateCategoriesDoc(user.uid, nextCategories), { markSaved: false });
   };
 
   const handleRenameCategory = async (oldName: string, newName: string): Promise<void> => {
@@ -1371,6 +1858,10 @@ export default function App() {
     const nextCategories = settings.categories.map((c) =>
       c.name === oldName ? { ...c, name: newName } : c
     );
+    const nextCategoryBudgets: CategoryBudgetMap = {};
+    for (const [catName, limitPaise] of Object.entries(settings.categoryBudgets)) {
+      nextCategoryBudgets[catName === oldName ? newName : catName] = limitPaise;
+    }
     const nextFavorites = settings.favorites.map((fav) =>
       fav.category === oldName ? { ...fav, category: newName } : fav
     );
@@ -1385,25 +1876,32 @@ export default function App() {
     setSettings((prev) => ({
       ...prev,
       categories: nextCategories,
+      categoryBudgets: nextCategoryBudgets,
       favorites: nextFavorites,
       categoryRules: nextRules,
       learnedCategories: nextLearned,
     }));
 
-    // Immediately reflect rename in loaded cycle expenses
+    // Immediately reflect rename in loaded cycle expenses and recurring bills
     setCycleExpenses((prev) =>
       prev.map((item) => (item.category === oldName ? { ...item, category: newName } : item))
     );
+    setRecurringBills((prev) =>
+      prev.map((bill) => (bill.category === oldName ? { ...bill, category: newName } : bill))
+    );
+    setOlderCacheVersion((v) => v + 1);
 
     try {
       await Promise.all([
         updateSettingsAfterCategoryRenameDoc(user.uid, {
           categories: nextCategories,
+          categoryBudgets: nextCategoryBudgets,
           favorites: nextFavorites,
           categoryRules: nextRules,
           learnedCategories: nextLearned,
         }),
         renameCategoryAcrossExpenses(user.uid, oldName, newName),
+        renameCategoryAcrossRecurringBills(user.uid, oldName, newName),
       ]);
     } catch (error) {
       throw new Error(getFriendlyFirestoreMessage(error));
@@ -1416,31 +1914,217 @@ export default function App() {
       c.name === name && c.name.toLowerCase() !== 'other' ? { ...c, hidden } : c
     );
     setSettings((prev) => ({ ...prev, categories: nextCategories }));
-    try {
-      await updateCategoriesDoc(user.uid, nextCategories);
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(updateCategoriesDoc(user.uid, nextCategories), { markSaved: false });
+  };
+
+  const handleSaveCategoryBudgets = async (
+    nextCategoryBudgets: CategoryBudgetMap
+  ): Promise<void> => {
+    if (!user) return;
+    setSettings((prev) => ({ ...prev, categoryBudgets: nextCategoryBudgets }));
+    await commitWrite(updateCategoryBudgetsDoc(user.uid, nextCategoryBudgets));
+  };
+
+  // Recurring bills handlers (no background jobs; only logs on explicit user tap)
+  const handleAddDueRecurringBill = async (evaluated: EvaluatedRecurringBill): Promise<void> => {
+    if (!user) return;
+    const { bill } = evaluated;
+    const cycleKey = recurringEval.cycleKey;
+    if (bill.lastLoggedCycle === cycleKey) return;
+
+    const now = new Date().toISOString();
+    const expenseId = generateExpenseId(user.uid);
+    const resolvedPotId = resolveActiveNonDefaultPotId(bill.potId);
+    const newExpense: Expense = {
+      id: expenseId,
+      date: todayDate,
+      item: bill.name,
+      amountPaise: bill.amountPaise,
+      category: bill.category,
+      potId: resolvedPotId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const previousLastLoggedCycle = bill.lastLoggedCycle;
+    setOptimisticAdds((prev) => ({ ...prev, [expenseId]: newExpense }));
+    setRecurringBills((prev) =>
+      prev.map((item) => (item.id === bill.id ? { ...item, lastLoggedCycle: cycleKey } : item))
+    );
+
+    await commitWrite(
+      Promise.all([
+        createExpenseDoc(user.uid, newExpense),
+        markRecurringBillLoggedDoc(user.uid, bill.id, cycleKey),
+      ]),
+      {
+        onRollback: () => {
+          setOptimisticAdds((prev) => {
+            const next = { ...prev };
+            delete next[expenseId];
+            return next;
+          });
+          setRecurringBills((prev) =>
+            prev.map((item) =>
+              item.id === bill.id
+                ? { ...item, lastLoggedCycle: previousLastLoggedCycle }
+                : item
+            )
+          );
+        },
+      }
+    );
+
+    showUndoToast({
+      kind: 'logged-recurring',
+      expenseId,
+      billId: bill.id,
+      previousLastLoggedCycle,
+      message: `Added ${bill.name} · ${formatInr(bill.amountPaise)}`,
+    });
+  };
+
+  const handleSkipDueRecurringBill = async (evaluated: EvaluatedRecurringBill): Promise<void> => {
+    if (!user) return;
+    const { bill } = evaluated;
+    const cycleKey = recurringEval.cycleKey;
+    const previousLastSkipped = bill.lastSkippedCycle;
+    setRecurringBills((prev) =>
+      prev.map((item) => (item.id === bill.id ? { ...item, lastSkippedCycle: cycleKey } : item))
+    );
+    await commitWrite(markRecurringBillSkippedDoc(user.uid, bill.id, cycleKey), {
+      onRollback: () => {
+        setRecurringBills((prev) =>
+          prev.map((item) =>
+            item.id === bill.id ? { ...item, lastSkippedCycle: previousLastSkipped } : item
+          )
+        );
+      },
+    });
+  };
+
+  const handleCreateRecurringBill = async (input: RecurringBillInput): Promise<void> => {
+    if (!user) return;
+    const id = generateRecurringId(user.uid);
+    await commitWrite(createRecurringBillDoc(user.uid, id, input));
+  };
+
+  const handleUpdateRecurringBill = async (
+    id: string,
+    input: RecurringBillInput
+  ): Promise<void> => {
+    if (!user) return;
+    await commitWrite(updateRecurringBillDoc(user.uid, id, input));
+  };
+
+  const handleToggleRecurringBillActive = async (
+    id: string,
+    active: boolean
+  ): Promise<void> => {
+    if (!user) return;
+    await commitWrite(setRecurringBillActiveDoc(user.uid, id, active));
+  };
+
+  const handleDeleteRecurringBill = async (id: string): Promise<void> => {
+    if (!user) return;
+    await commitWrite(deleteRecurringBillDoc(user.uid, id));
+  };
+
+  const handleRecordBackup = () => {
+    if (!user) return;
+    setSettings((prev) => ({ ...prev, lastBackupAt: todayDate }));
+    void updateLastBackupAtDoc(user.uid, todayDate).catch(() => {
+      // Non-blocking: download already succeeded
+    });
+  };
+
+  const handleSnoozeBackupNudge = () => {
+    if (!user) return;
+    const snoozedUntil = addDaysIso(todayDate, BACKUP_NUDGE_SNOOZE_DAYS);
+    setSettings((prev) => ({ ...prev, backupNudgeSnoozedUntil: snoozedUntil }));
+    void updateBackupNudgeSnoozedUntilDoc(user.uid, snoozedUntil).catch(() => {
+      // Non-blocking UI dismissal
+    });
+  };
+
+  const handleOpenExportFromNudge = () => {
+    setActiveTab('settings');
+    window.setTimeout(() => {
+      document
+        .getElementById('settings-data-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const handleSaveFavorites = async (nextFavorites: FavoriteItem[]): Promise<void> => {
     if (!user) return;
     setSettings((prev) => ({ ...prev, favorites: nextFavorites }));
-    try {
-      await updateFavoritesDoc(user.uid, nextFavorites);
-    } catch (error) {
-      throw new Error(getFriendlyFirestoreMessage(error));
-    }
+    await commitWrite(updateFavoritesDoc(user.uid, nextFavorites), { markSaved: false });
   };
 
-  const handleRestoreSettings = async (
-    restored: Omit<UserSettings, 'uid' | 'setupCompleted' | 'learnedPots'>
-  ): Promise<void> => {
+  const handleToggleAutoFavorites = async (enabled: boolean): Promise<void> => {
+    if (!user) return;
+    setSettings((prev) => ({ ...prev, autoFavoritesEnabled: enabled }));
+    await commitWrite(updateAutoFavoritesEnabledDoc(user.uid, enabled), { markSaved: false });
+  };
+
+  const handlePinAutoFavorite = async (candidate: DisplayFavoriteChip): Promise<void> => {
+    if (!user) return;
+    const key = normalizeItemKey(candidate.label);
+    if (settings.favorites.some((fav) => normalizeItemKey(fav.label) === key)) {
+      return;
+    }
+    const pinned: FavoriteItem = {
+      id: `fav-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label: candidate.label,
+      defaultAmountPaise: candidate.defaultAmountPaise,
+      category: candidate.category,
+    };
+    const nextFavorites = [...settings.favorites, pinned];
+    const nextHidden = settings.hiddenAutoFavorites.filter((k) => k !== key);
+    const hiddenChanged = nextHidden.length !== settings.hiddenAutoFavorites.length;
+
+    setSettings((prev) => ({
+      ...prev,
+      favorites: nextFavorites,
+      hiddenAutoFavorites: nextHidden,
+    }));
+    await commitWrite(
+      hiddenChanged
+        ? updateFavoritesAndHiddenDoc(user.uid, nextFavorites, nextHidden)
+        : updateFavoritesDoc(user.uid, nextFavorites),
+      { markSaved: false }
+    );
+  };
+
+  const handleHideAutoFavorite = async (itemKey: string): Promise<void> => {
+    if (!user) return;
+    const cleanKey = normalizeItemKey(itemKey);
+    if (!cleanKey || settings.hiddenAutoFavorites.includes(cleanKey)) return;
+    const nextHidden = [...settings.hiddenAutoFavorites, cleanKey];
+    setSettings((prev) => ({ ...prev, hiddenAutoFavorites: nextHidden }));
+    await commitWrite(updateHiddenAutoFavoritesDoc(user.uid, nextHidden), { markSaved: false });
+  };
+
+  const handleUnhideAutoFavorite = async (itemKey: string): Promise<void> => {
+    if (!user) return;
+    const cleanKey = normalizeItemKey(itemKey);
+    const nextHidden = settings.hiddenAutoFavorites.filter((k) => k !== cleanKey);
+    setSettings((prev) => ({ ...prev, hiddenAutoFavorites: nextHidden }));
+    await commitWrite(updateHiddenAutoFavoritesDoc(user.uid, nextHidden), { markSaved: false });
+  };
+
+  const handleRestoreSettings = async (restored: KharchaBackupSettings): Promise<void> => {
     if (!user) return;
     setSettings((prev) => ({
       uid: user.uid,
       ...restored,
+      categoryBudgets: prev.categoryBudgets,
+      autoFavoritesEnabled: prev.autoFavoritesEnabled,
+      hiddenAutoFavorites: prev.hiddenAutoFavorites,
       learnedPots: prev.learnedPots,
+      lastBackupAt: prev.lastBackupAt,
+      backupNudgeSnoozedUntil: prev.backupNudgeSnoozedUntil,
       setupCompleted: true,
     }));
     try {
@@ -1453,13 +2137,18 @@ export default function App() {
   const handleDataMutated = useCallback(() => {
     setOutOfCycleExpenses({});
     setPreCycleExpensesCache({});
+    setRecentHistoryCache({});
     setOptimisticAdds({});
     setOptimisticEdits({});
     setOptimisticDeletes({});
+    setOlderCacheVersion((v) => v + 1);
   }, []);
 
   const hasPendingOfflineWrites =
-    hasPendingExpenseWrites || hasPendingPotWrites || hasPendingMovementWrites;
+    hasPendingExpenseWrites ||
+    hasPendingPotWrites ||
+    hasPendingMovementWrites ||
+    hasPendingRecurringWrites;
 
   const effectiveSyncStatus: SyncStatus =
     syncStatus === 'error' || failedOps.length > 0
@@ -1472,7 +2161,7 @@ export default function App() {
 
   const showFirstRunSetup = Boolean(user && settingsLoaded && !settings.setupCompleted);
   const hasAnyOpenSheet = Boolean(
-    editingExpense || manualAddState || showHowCalculated || showFirstRunSetup
+    editingExpense || manualAddState || repeatDayState || showHowCalculated || showFirstRunSetup
   );
 
   useSheetBackNavigation(hasAnyOpenSheet, () => {
@@ -1480,6 +2169,8 @@ export default function App() {
       setEditingExpense(null);
     } else if (manualAddState) {
       setManualAddState(null);
+    } else if (repeatDayState) {
+      setRepeatDayState(null);
     } else if (showHowCalculated) {
       setShowHowCalculated(false);
     } else if (showFirstRunSetup) {
@@ -1533,9 +2224,14 @@ export default function App() {
           selectedDate={selectedDate}
           currentCycle={currentCycle}
           budgetMetrics={budgetMetrics}
+          spendingPace={spendingPace}
+          categoryAlertChips={categoryBudgetEval.alertChips}
+          dueRecurringBills={recurringEval.dueBills}
+          backupNudge={backupNudge}
           expensesForDate={expensesForSelectedDate}
           loadingExpenses={selectedDateInCurrentCycle ? loadingCycle : loadingOutOfCycle}
-          favorites={settings.favorites}
+          favorites={autoFavoritesState.mergedChips}
+          historyStats90d={historyStats90d}
           categoryRules={settings.categoryRules}
           learnedCategories={settings.learnedCategories}
           potNameById={potNameById}
@@ -1549,7 +2245,13 @@ export default function App() {
           onSelectFavorite={handleSelectFavorite}
           onEditExpense={setEditingExpense}
           onDeleteExpense={(expense) => handleDeleteExpense(expense, true)}
+          onRepeatDay={handleOpenRepeatDay}
+          onAddDueRecurringBill={handleAddDueRecurringBill}
+          onSkipDueRecurringBill={handleSkipDueRecurringBill}
           onOpenSettings={() => setActiveTab('settings')}
+          onOpenSummary={() => setActiveTab('summary')}
+          onOpenExport={handleOpenExportFromNudge}
+          onSnoozeBackupNudge={handleSnoozeBackupNudge}
           onOpenMoney={() => setActiveTab('money')}
           onOpenHowCalculated={() => setShowHowCalculated(true)}
         />
@@ -1587,9 +2289,11 @@ export default function App() {
           loadingCurrentCycle={loadingCycle}
           currentCycleError={cycleError}
           onRetryCurrentCycle={() => setCycleRetryTick((t) => t + 1)}
+          cacheVersion={olderCacheVersion}
           availableCategories={allCategoryNames}
           applyOptimisticForRange={applyOptimisticForRange}
           onEditExpense={setEditingExpense}
+          onRepeatDay={handleOpenRepeatDay}
         />
       )}
 
@@ -1598,11 +2302,13 @@ export default function App() {
           uid={user.uid}
           todayDate={todayDate}
           monthlyBudgetPaise={settings.monthlyBudgetPaise}
+          categoryBudgets={settings.categoryBudgets}
           currentCycle={currentCycle}
           currentCycleExpenses={mergedCycleExpenses}
           loadingCurrentCycle={loadingCycle}
           currentCycleError={cycleError}
           onRetryCurrentCycle={() => setCycleRetryTick((t) => t + 1)}
+          cacheVersion={olderCacheVersion}
           applyOptimisticForRange={applyOptimisticForRange}
           onEditExpense={setEditingExpense}
         />
@@ -1621,14 +2327,32 @@ export default function App() {
           currentCycle={currentCycle}
           currentCycleExpenses={mergedCycleExpenses}
           visibleCategories={visibleCategoryNames}
+          autoFavoriteCandidates={autoFavoritesState.autoCandidates}
           moneyOverview={moneyOverview}
+          activePots={activePots}
+          potNameById={potNameById}
+          recurringBills={recurringBills}
+          recurringEvaluatedById={recurringEval.byId}
+          loadingRecurring={loadingRecurring}
+          recurringError={recurringError}
+          onRetryRecurring={() => setRecurringRetryTick((t) => t + 1)}
+          onCreateRecurringBill={handleCreateRecurringBill}
+          onUpdateRecurringBill={handleUpdateRecurringBill}
+          onToggleRecurringBillActive={handleToggleRecurringBillActive}
+          onDeleteRecurringBill={handleDeleteRecurringBill}
           onOpenMoney={() => setActiveTab('money')}
           onSaveBudgetAndCycle={handleSaveBudgetAndCycle}
           onAddCategory={handleAddCategory}
           onRenameCategory={handleRenameCategory}
           onToggleCategoryHidden={handleToggleCategoryHidden}
+          onSaveCategoryBudgets={handleSaveCategoryBudgets}
           onSaveFavorites={handleSaveFavorites}
+          onToggleAutoFavorites={handleToggleAutoFavorites}
+          onPinAutoFavorite={handlePinAutoFavorite}
+          onHideAutoFavorite={handleHideAutoFavorite}
+          onUnhideAutoFavorite={handleUnhideAutoFavorite}
           onRestoreSettings={handleRestoreSettings}
+          onBackupExported={handleRecordBackup}
           onDataMutated={handleDataMutated}
           onSignOut={() => void signOut()}
         />
@@ -1662,6 +2386,18 @@ export default function App() {
           learnedPots={settings.learnedPots}
           onSaveExpense={handleSaveManualExpense}
           onClose={() => setManualAddState(null)}
+        />
+      )}
+
+      {repeatDayState && (
+        <RepeatDayModal
+          sourceDate={repeatDayState.sourceDate}
+          expenses={repeatDayState.expenses}
+          todayDate={todayDate}
+          potNameById={potNameById}
+          defaultPotId={moneyOverview.defaultPotId}
+          onConfirmRepeat={handleConfirmRepeatDay}
+          onClose={() => setRepeatDayState(null)}
         />
       )}
 

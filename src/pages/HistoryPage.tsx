@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Clock,
   Loader2,
+  Repeat2,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -37,9 +38,11 @@ interface HistoryPageProps {
   loadingCurrentCycle: boolean;
   currentCycleError?: string | null;
   onRetryCurrentCycle?: () => void;
+  cacheVersion?: number;
   availableCategories: ExpenseCategory[];
   applyOptimisticForRange: (base: Expense[], cycle: BudgetCycleRange) => Expense[];
   onEditExpense: (expense: Expense) => void;
+  onRepeatDay: (sourceDate: string, expenses: Expense[]) => void;
 }
 
 export function HistoryPage({
@@ -49,9 +52,11 @@ export function HistoryPage({
   loadingCurrentCycle,
   currentCycleError = null,
   onRetryCurrentCycle,
+  cacheVersion = 0,
   availableCategories,
   applyOptimisticForRange,
   onEditExpense,
+  onRepeatDay,
 }: HistoryPageProps) {
   const cycleOptions = useMemo(() => buildRecentBudgetCycles(currentCycle, 18), [currentCycle]);
   const currentCycleKey = getBudgetCycleKey(currentCycle);
@@ -69,6 +74,12 @@ export function HistoryPage({
     setSelectedCycleKey(currentCycleKey);
     setOlderCache({});
   }, [uid, currentCycleKey]);
+
+  useEffect(() => {
+    if (cacheVersion > 0) {
+      setOlderCache({});
+    }
+  }, [cacheVersion]);
 
   const selectedCycleIndex = Math.max(
     0,
@@ -482,13 +493,25 @@ export function HistoryPage({
               aria-label={`Expenses on ${formatDisplayDate(day.date)}`}
               className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
             >
-              <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="px-4 py-1.5 bg-slate-50/80 dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   {formatDisplayDate(day.date)}
                 </h2>
-                <span className="text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {formatInr(day.totalPaise)}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid={`history-repeat-day-${day.date}`}
+                    onClick={() => onRepeatDay(day.date, day.items)}
+                    aria-label={`Repeat expenses from ${formatDisplayDate(day.date)}`}
+                    className="min-h-[44px] px-2.5 inline-flex items-center gap-1 rounded-xl text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/50 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+                  >
+                    <Repeat2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Repeat</span>
+                  </button>
+                  <span className="text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatInr(day.totalPaise)}
+                  </span>
+                </div>
               </div>
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                 {day.items.map((item) => (

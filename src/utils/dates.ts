@@ -165,14 +165,41 @@ export function isDateInRange(isoDate: string, startDate: string, endDate: strin
 }
 
 /**
+ * Returns the calendar date N days before isoDate ("YYYY-MM-DD").
+ */
+export function subtractDaysIso(isoDate: string, days: number): string {
+  const parts = parseIsoParts(isoDate);
+  if (!parts) return isoDate;
+  const safeDays = Number.isFinite(days) ? Math.trunc(days) : 0;
+  const targetMs = Date.UTC(parts.year, parts.month - 1, parts.day) - safeDays * 86_400_000;
+  const target = new Date(targetMs);
+  return toIsoDate(target.getUTCFullYear(), target.getUTCMonth() + 1, target.getUTCDate());
+}
+
+/**
+ * Returns the calendar date N days after isoDate ("YYYY-MM-DD").
+ */
+export function addDaysIso(isoDate: string, days: number): string {
+  return subtractDaysIso(isoDate, -days);
+}
+
+/**
+ * Returns the signed number of calendar days from fromIso to toIso (0 if same day, 30 if 30 days later).
+ */
+export function daysBetweenIso(fromIso: string, toIso: string): number {
+  const from = parseIsoParts(fromIso);
+  const to = parseIsoParts(toIso);
+  if (!from || !to) return 0;
+  const fromMs = Date.UTC(from.year, from.month - 1, from.day);
+  const toMs = Date.UTC(to.year, to.month - 1, to.day);
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+/**
  * Returns the calendar date immediately preceding isoDate ("YYYY-MM-DD").
  */
 export function getPreviousIsoDate(isoDate: string): string {
-  const parts = parseIsoParts(isoDate);
-  if (!parts) return isoDate;
-  const prevMs = Date.UTC(parts.year, parts.month - 1, parts.day) - 86_400_000;
-  const prev = new Date(prevMs);
-  return toIsoDate(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate());
+  return subtractDaysIso(isoDate, 1);
 }
 
 /**

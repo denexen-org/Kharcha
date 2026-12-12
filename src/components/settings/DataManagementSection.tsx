@@ -20,6 +20,7 @@ import {
   buildExpensesCsv,
   parseBackupJson,
   triggerFileDownload,
+  type KharchaBackupSettings,
   type KharchaBackupV1,
   type ParseBackupResult,
 } from '../../lib/dataPortability';
@@ -38,9 +39,8 @@ interface DataManagementSectionProps {
   settings: UserSettings;
   currentCycle: BudgetCycleRange;
   currentCycleExpenses: Expense[];
-  onRestoreSettings: (
-    settings: Omit<UserSettings, 'uid' | 'setupCompleted' | 'learnedPots'>
-  ) => Promise<void>;
+  onRestoreSettings: (settings: KharchaBackupSettings) => Promise<void>;
+  onBackupExported: () => void;
   onDataMutated: () => void;
 }
 
@@ -53,6 +53,7 @@ export function DataManagementSection({
   currentCycle,
   currentCycleExpenses,
   onRestoreSettings,
+  onBackupExported,
   onDataMutated,
 }: DataManagementSectionProps) {
   const cycleOptions = useMemo(() => buildRecentBudgetCycles(currentCycle, 18), [currentCycle]);
@@ -105,6 +106,7 @@ export function DataManagementSection({
         csvContent,
         'text/csv;charset=utf-8;'
       );
+      onBackupExported();
       setStatusMessage(
         `Exported ${expenses.length} ${expenses.length === 1 ? 'expense' : 'expenses'} to CSV.`
       );
@@ -129,6 +131,7 @@ export function DataManagementSection({
         jsonText,
         'application/json;charset=utf-8;'
       );
+      onBackupExported();
       setStatusMessage(
         `Backed up ${allExpenses.length} ${allExpenses.length === 1 ? 'expense' : 'expenses'} and all settings.`
       );
@@ -227,16 +230,24 @@ export function DataManagementSection({
 
   return (
     <section
+      id="settings-data-section"
       aria-label="Data export and backup"
-      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-5"
+      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-5 scroll-mt-20"
     >
-      <div>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Data
-        </h2>
-        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-          Export spreadsheets for Google Sheets, download a complete JSON backup, or restore from a backup file.
-        </p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Data
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+            Export spreadsheets for Google Sheets, download a complete JSON backup, or restore from a backup file.
+          </p>
+        </div>
+        {settings.lastBackupAt && (
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+            Last export: {settings.lastBackupAt}
+          </span>
+        )}
       </div>
 
       {/* Export CSV */}

@@ -1,4 +1,4 @@
-import { ReceiptText, Trash2 } from 'lucide-react';
+import { ReceiptText, Repeat2, Trash2 } from 'lucide-react';
 import type { Expense } from '../types/models';
 import { formatCompactDateLabel } from '../utils/dates';
 import { formatInr } from '../utils/money';
@@ -11,6 +11,7 @@ interface ExpenseListProps {
   defaultPotId?: string | null;
   onEditExpense: (expense: Expense) => void;
   onDeleteExpense: (expense: Expense) => void;
+  onRepeatDay?: (sourceDate: string, expenses: Expense[]) => void;
   onResetToToday: () => void;
 }
 
@@ -22,6 +23,7 @@ export function ExpenseList({
   defaultPotId,
   onEditExpense,
   onDeleteExpense,
+  onRepeatDay,
   onResetToToday,
 }: ExpenseListProps) {
   const isToday = selectedDate === todayDate;
@@ -31,25 +33,33 @@ export function ExpenseList({
 
   return (
     <section aria-label={headingLabel} className="space-y-3">
-      <div className="flex items-center justify-between px-0.5">
+      <div className="flex items-center justify-between gap-2 px-0.5">
         <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-300">
           {headingLabel}
         </h2>
-        {!isToday ? (
-          <button
-            type="button"
-            onClick={onResetToToday}
-            className="min-h-[44px] px-2.5 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
-          >
-            Back to today
-          </button>
-        ) : (
-          expenses.length > 0 && (
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              Tap an entry to edit
-            </span>
-          )
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {expenses.length > 0 && onRepeatDay && (
+            <button
+              type="button"
+              data-testid="today-repeat-day-button"
+              onClick={() => onRepeatDay(selectedDate, expenses)}
+              aria-label={`Repeat ${headingLabel}`}
+              className="min-h-[44px] px-2.5 inline-flex items-center gap-1.5 rounded-xl text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/50 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+            >
+              <Repeat2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Repeat</span>
+            </button>
+          )}
+          {!isToday && (
+            <button
+              type="button"
+              onClick={onResetToToday}
+              className="min-h-[44px] px-2.5 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
+            >
+              Back to today
+            </button>
+          )}
+        </div>
       </div>
 
       {expenses.length === 0 ? (

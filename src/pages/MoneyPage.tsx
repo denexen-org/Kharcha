@@ -230,6 +230,7 @@ export function MoneyPage({
       await onSetupInitialPots(toCreate);
     } catch (err) {
       setSetupError(err instanceof Error ? err.message : 'Could not set up your pots right now.');
+    } finally {
       setSettingUp(false);
     }
   };

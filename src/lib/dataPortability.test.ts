@@ -52,9 +52,12 @@ const SAMPLE_SETTINGS: UserSettings = {
     { name: 'Gym', hidden: false },
     { name: 'Other', hidden: false },
   ],
+  categoryBudgets: {},
   favorites: [
     { id: 'f1', label: 'Milk', defaultAmountPaise: 1000, category: 'Groceries' },
   ],
+  autoFavoritesEnabled: true,
+  hiddenAutoFavorites: [],
   categoryRules: [{ keyword: 'milk', category: 'Groceries' }],
   learnedCategories: { poha: 'Mess & Meals' },
   learnedPots: {},

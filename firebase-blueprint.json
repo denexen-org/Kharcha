@@ -195,9 +195,79 @@
       },
       "required": ["uid", "date", "type", "toPotId", "amountPaise", "createdAt"]
     },
+    "RecurringBill": {
+      "title": "RecurringBill",
+      "description": "A user-defined monthly recurring bill surfaced on Today when due or overdue, never logged automatically.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching the parent users/{uid} path.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the recurring bill (e.g. Hostel Rent, Wi-Fi).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "amountPaise": {
+          "type": "integer",
+          "description": "Positive integer bill amount in Indian paise (1 to 100000000)."
+        },
+        "category": {
+          "type": "string",
+          "description": "Expense category applied when logging this bill.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "dayOfMonth": {
+          "type": "integer",
+          "description": "Day of the month (1-31) when the bill is due; clamped to the last day of shorter months."
+        },
+        "potId": {
+          "type": "string",
+          "description": "Optional MoneyPot document ID used to pay this bill. Missing means Main account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this recurring bill is active and should appear on Today when due."
+        },
+        "lastLoggedCycle": {
+          "type": "string",
+          "description": "Optional YYYY-MM-DD budget cycle start key marking the last cycle this bill was logged to prevent duplicates.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "lastSkippedCycle": {
+          "type": "string",
+          "description": "Optional YYYY-MM-DD budget cycle start key marking the last cycle this bill was skipped.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the recurring bill was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the recurring bill was last updated."
+        }
+      },
+      "required": ["uid", "name", "amountPaise", "category", "dayOfMonth", "active", "createdAt", "updatedAt"]
+    },
     "UserSettings": {
       "title": "UserSettings",
-      "description": "Per-user Kharcha preferences, budget cycle, customizable categories, favorite chips, keyword rules, learned item categories, and learned item pots.",
+      "description": "Per-user Kharcha preferences, budget cycle, customizable categories, optional category budgets, favorite chips, keyword rules, learned item categories, learned item pots, and backup reminder timestamps.",
       "type": "object",
       "properties": {
         "uid": {
@@ -219,9 +289,21 @@
           "type": "array",
           "description": "Bounded list (max 40) of category definitions ({ name, hidden }) for add/rename/hide."
         },
+        "categoryBudgets": {
+          "type": "object",
+          "description": "Optional bounded map (max 40 entries) of category name to positive integer limit in paise."
+        },
         "favorites": {
           "type": "array",
-          "description": "Bounded list (max 30) of quick-add favorite items."
+          "description": "Bounded list (max 30) of pinned quick-add favorite items."
+        },
+        "autoFavoritesEnabled": {
+          "type": "boolean",
+          "description": "Whether top 6 most frequent items of the last 30 days are automatically appended after pinned favorites (defaults to true when absent)."
+        },
+        "hiddenAutoFavorites": {
+          "type": "array",
+          "description": "Bounded list (max 100) of normalized lowercase item keys hidden from auto favorites."
         },
         "categoryRules": {
           "type": "array",
@@ -234,6 +316,20 @@
         "learnedPots": {
           "type": "object",
           "description": "Bounded map (max 200 entries) of normalized item name to remembered potId."
+        },
+        "lastBackupAt": {
+          "type": "string",
+          "description": "Optional YYYY-MM-DD IST date of the user's most recent CSV or JSON export.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "backupNudgeSnoozedUntil": {
+          "type": "string",
+          "description": "Optional YYYY-MM-DD IST date until which the backup reminder banner stays dismissed.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
         },
         "setupCompleted": {
           "type": "boolean",
@@ -274,6 +370,10 @@
     "/users/{uid}/movements/{movementId}": {
       "schema": { "$ref": "#/entities/MoneyMovement" },
       "description": "Private per-user money movements (received money and transfers between pots)."
+    },
+    "/users/{uid}/recurring/{recurringId}": {
+      "schema": { "$ref": "#/entities/RecurringBill" },
+      "description": "Private per-user monthly recurring bills surfaced on Today when due."
     },
     "/users/{uid}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

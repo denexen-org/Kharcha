@@ -12,6 +12,8 @@ import {
   MAX_CATEGORIES,
   MAX_CATEGORY_NAME_LENGTH,
   MAX_FAVORITES,
+  MAX_HIDDEN_AUTO_FAVORITES,
+  type CategoryBudgetMap,
   type CategoryConfig,
   type CategoryRule,
   type ExpenseCategory,
@@ -20,9 +22,10 @@ import {
   type LearnedPotMap,
   type UserSettings,
 } from '../types/models';
+import type { KharchaBackupSettings } from '../lib/dataPortability';
 import { SAMPLE_FAVORITES } from '../data/sampleData';
 import { SEED_CATEGORY_RULES } from '../lib/parseExpense';
-import { MAX_AMOUNT_PAISE } from '../lib/validation';
+import { MAX_AMOUNT_PAISE, isValidIsoDate } from '../lib/validation';
 import { db } from './client';
 import { OperationType, handleFirestoreError } from './errors';
 
@@ -45,7 +48,10 @@ export function buildDefaultSettings(uid: string): UserSettings {
     monthlyBudgetPaise: DEFAULT_MONTHLY_BUDGET_PAISE,
     cycleStartDay: DEFAULT_CYCLE_START_DAY,
     categories: buildDefaultCategories(),
+    categoryBudgets: {},
     favorites: SAMPLE_FAVORITES,
+    autoFavoritesEnabled: true,
+    hiddenAutoFavorites: [],
     categoryRules: SEED_CATEGORY_RULES,
     learnedCategories: {},
     learnedPots: {},
@@ -173,6 +179,45 @@ function sanitizeLearnedPots(raw: unknown): LearnedPotMap {
   return result;
 }
 
+export function sanitizeHiddenAutoFavorites(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const key = Array.from(item.replace(/\s+/g, ' ').trim().toLowerCase())
+      .slice(0, 60)
+      .join('');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(key);
+    if (cleaned.length >= MAX_HIDDEN_AUTO_FAVORITES) break;
+  }
+  return cleaned;
+}
+
+export function sanitizeCategoryBudgets(raw: unknown): CategoryBudgetMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: CategoryBudgetMap = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, MAX_CATEGORIES);
+  for (const [key, value] of entries) {
+    const safeCategory = sanitizeCategoryName(key);
+    if (
+      safeCategory &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value > 0
+    ) {
+      result[safeCategory] = Math.max(1, Math.min(MAX_BUDGET_PAISE, Math.round(value)));
+    }
+  }
+  return result;
+}
+
+function sanitizeOptionalIsoDate(raw: unknown): string | undefined {
+  return typeof raw === 'string' && isValidIsoDate(raw) ? raw : undefined;
+}
+
 function parseSettingsDoc(uid: string, data: Record<string, unknown>): UserSettings {
   const defaults = buildDefaultSettings(uid);
   const monthlyBudgetPaise =
@@ -190,10 +235,15 @@ function parseSettingsDoc(uid: string, data: Record<string, unknown>): UserSetti
     monthlyBudgetPaise,
     cycleStartDay,
     categories: sanitizeCategories(data.categories),
+    categoryBudgets: sanitizeCategoryBudgets(data.categoryBudgets),
     favorites: sanitizeFavorites(data.favorites),
+    autoFavoritesEnabled: data.autoFavoritesEnabled !== false,
+    hiddenAutoFavorites: sanitizeHiddenAutoFavorites(data.hiddenAutoFavorites),
     categoryRules: sanitizeCategoryRules(data.categoryRules),
     learnedCategories: sanitizeLearnedCategories(data.learnedCategories),
     learnedPots: sanitizeLearnedPots(data.learnedPots),
+    lastBackupAt: sanitizeOptionalIsoDate(data.lastBackupAt),
+    backupNudgeSnoozedUntil: sanitizeOptionalIsoDate(data.backupNudgeSnoozedUntil),
     setupCompleted: data.setupCompleted === true,
   };
 }
@@ -219,6 +269,8 @@ export async function ensureDefaultSettings(uid: string): Promise<UserSettings> 
       cycleStartDay: defaults.cycleStartDay,
       categories: defaults.categories.slice(0, MAX_CATEGORIES),
       favorites: defaults.favorites.slice(0, MAX_FAVORITES),
+      autoFavoritesEnabled: true,
+      hiddenAutoFavorites: [],
       categoryRules: defaults.categoryRules.slice(0, 100),
       learnedCategories: {},
       setupCompleted: false,
@@ -346,10 +398,60 @@ export async function updateCategoriesDoc(
   }
 }
 
+export async function updateCategoryBudgetsDoc(
+  uid: string,
+  categoryBudgets: CategoryBudgetMap
+): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+  const safeBudgets = sanitizeCategoryBudgets(categoryBudgets);
+
+  try {
+    await updateDoc(ref, {
+      categoryBudgets: safeBudgets,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateLastBackupAtDoc(uid: string, isoDate: string): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+
+  try {
+    await updateDoc(ref, {
+      lastBackupAt: isoDate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateBackupNudgeSnoozedUntilDoc(
+  uid: string,
+  snoozedUntilIso: string
+): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+
+  try {
+    await updateDoc(ref, {
+      backupNudgeSnoozedUntil: snoozedUntilIso,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function updateSettingsAfterCategoryRenameDoc(
   uid: string,
   payload: {
     categories: CategoryConfig[];
+    categoryBudgets: CategoryBudgetMap;
     favorites: FavoriteItem[];
     categoryRules: CategoryRule[];
     learnedCategories: LearnedCategoryMap;
@@ -361,6 +463,7 @@ export async function updateSettingsAfterCategoryRenameDoc(
   try {
     await updateDoc(ref, {
       categories: sanitizeCategories(payload.categories),
+      categoryBudgets: sanitizeCategoryBudgets(payload.categoryBudgets),
       favorites: sanitizeFavorites(payload.favorites),
       categoryRules: sanitizeCategoryRules(payload.categoryRules),
       learnedCategories: sanitizeLearnedCategories(payload.learnedCategories),
@@ -389,9 +492,63 @@ export async function updateFavoritesDoc(
   }
 }
 
+export async function updateAutoFavoritesEnabledDoc(
+  uid: string,
+  enabled: boolean
+): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+
+  try {
+    await updateDoc(ref, {
+      autoFavoritesEnabled: Boolean(enabled),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateHiddenAutoFavoritesDoc(
+  uid: string,
+  hiddenKeys: string[]
+): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+  const safeHidden = sanitizeHiddenAutoFavorites(hiddenKeys);
+
+  try {
+    await updateDoc(ref, {
+      hiddenAutoFavorites: safeHidden,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateFavoritesAndHiddenDoc(
+  uid: string,
+  favorites: FavoriteItem[],
+  hiddenKeys: string[]
+): Promise<void> {
+  const path = settingsDocPath(uid);
+  const ref = doc(db, 'users', uid, 'settings', 'main');
+
+  try {
+    await updateDoc(ref, {
+      favorites: sanitizeFavorites(favorites),
+      hiddenAutoFavorites: sanitizeHiddenAutoFavorites(hiddenKeys),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function restoreUserSettingsDoc(
   uid: string,
-  restored: Omit<UserSettings, 'uid' | 'setupCompleted' | 'learnedPots'>
+  restored: KharchaBackupSettings
 ): Promise<void> {
   const path = settingsDocPath(uid);
   const ref = doc(db, 'users', uid, 'settings', 'main');

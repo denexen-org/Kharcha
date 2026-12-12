@@ -14,7 +14,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import type { Expense, ExpenseCategory, FavoriteItem, UserSettings } from '../types/models';
+import type {
+  CategoryBudgetMap,
+  Expense,
+  ExpenseCategory,
+  FavoriteItem,
+  MoneyPot,
+  RecurringBill,
+  UserSettings,
+} from '../types/models';
 import type { BudgetCycleRange } from '../utils/dates';
 import type { MoneyOverview } from '../lib/moneyPots';
 import {
@@ -28,10 +36,25 @@ import {
   runMoneySelfTests,
   type MoneySelfTestResult,
 } from '../lib/moneySelfTests';
+import {
+  HISTORY_SELF_TEST_COUNT,
+  runHistorySelfTests,
+  type DisplayFavoriteChip,
+  type HistorySelfTestResult,
+} from '../lib/historySuggestions';
+import {
+  SPENDING_CONTROL_SELF_TEST_COUNT,
+  runSpendingControlSelfTests,
+  type EvaluatedRecurringBill,
+  type SpendingControlSelfTestResult,
+} from '../lib/spendingInsights';
+import type { RecurringBillInput } from '../firebase/recurring';
+import type { KharchaBackupSettings } from '../lib/dataPortability';
 import { formatInr } from '../utils/money';
 import { BudgetSettingsSection } from '../components/settings/BudgetSettingsSection';
 import { CategorySettingsSection } from '../components/settings/CategorySettingsSection';
 import { FavoritesSettingsSection } from '../components/settings/FavoritesSettingsSection';
+import { RecurringSettingsSection } from '../components/settings/RecurringSettingsSection';
 import { DataManagementSection } from '../components/settings/DataManagementSection';
 import { NotesImportSection } from '../components/settings/NotesImportSection';
 
@@ -47,16 +70,32 @@ interface SettingsPageProps {
   currentCycle: BudgetCycleRange;
   currentCycleExpenses: Expense[];
   visibleCategories: ExpenseCategory[];
+  autoFavoriteCandidates: DisplayFavoriteChip[];
   moneyOverview: MoneyOverview;
+  activePots: MoneyPot[];
+  potNameById: Map<string, string>;
+  recurringBills: RecurringBill[];
+  recurringEvaluatedById: Map<string, EvaluatedRecurringBill>;
+  loadingRecurring?: boolean;
+  recurringError?: string | null;
+  onRetryRecurring?: () => void;
+  onCreateRecurringBill: (input: RecurringBillInput) => Promise<void>;
+  onUpdateRecurringBill: (id: string, input: RecurringBillInput) => Promise<void>;
+  onToggleRecurringBillActive: (id: string, active: boolean) => Promise<void>;
+  onDeleteRecurringBill: (id: string) => Promise<void>;
   onOpenMoney: () => void;
   onSaveBudgetAndCycle: (monthlyBudgetPaise: number, cycleStartDay: number) => Promise<void>;
   onAddCategory: (name: string) => Promise<void>;
   onRenameCategory: (oldName: string, newName: string) => Promise<void>;
   onToggleCategoryHidden: (name: string, hidden: boolean) => Promise<void>;
+  onSaveCategoryBudgets: (nextBudgets: CategoryBudgetMap) => Promise<void>;
   onSaveFavorites: (nextFavorites: FavoriteItem[]) => Promise<void>;
-  onRestoreSettings: (
-    restored: Omit<UserSettings, 'uid' | 'setupCompleted' | 'learnedPots'>
-  ) => Promise<void>;
+  onToggleAutoFavorites: (enabled: boolean) => Promise<void>;
+  onPinAutoFavorite: (candidate: DisplayFavoriteChip) => Promise<void>;
+  onHideAutoFavorite: (itemKey: string) => Promise<void>;
+  onUnhideAutoFavorite: (itemKey: string) => Promise<void>;
+  onRestoreSettings: (restored: KharchaBackupSettings) => Promise<void>;
+  onBackupExported: () => void;
   onDataMutated: () => void;
   onSignOut: () => void;
 }
@@ -91,34 +130,69 @@ export function SettingsPage({
   currentCycle,
   currentCycleExpenses,
   visibleCategories,
+  autoFavoriteCandidates,
   moneyOverview,
+  activePots,
+  potNameById,
+  recurringBills,
+  recurringEvaluatedById,
+  loadingRecurring = false,
+  recurringError = null,
+  onRetryRecurring,
+  onCreateRecurringBill,
+  onUpdateRecurringBill,
+  onToggleRecurringBillActive,
+  onDeleteRecurringBill,
   onOpenMoney,
   onSaveBudgetAndCycle,
   onAddCategory,
   onRenameCategory,
   onToggleCategoryHidden,
+  onSaveCategoryBudgets,
   onSaveFavorites,
+  onToggleAutoFavorites,
+  onPinAutoFavorite,
+  onHideAutoFavorite,
+  onUnhideAutoFavorite,
   onRestoreSettings,
+  onBackupExported,
   onDataMutated,
   onSignOut,
 }: SettingsPageProps) {
   const [results, setResults] = useState<ParserSelfTestResult[] | null>(null);
   const [moneyResults, setMoneyResults] = useState<MoneySelfTestResult[] | null>(null);
+  const [historyResults, setHistoryResults] = useState<HistorySelfTestResult[] | null>(null);
+  const [spendingResults, setSpendingResults] = useState<
+    SpendingControlSelfTestResult[] | null
+  >(null);
   const { isInstalled } = usePWAInstall();
   const learnedEntries = Object.entries(settings.learnedCategories);
 
   const handleRunSelfTest = () => {
     setResults(runParserSelfTest(PARSER_SELF_TEST_CASES));
     setMoneyResults(runMoneySelfTests());
+    setHistoryResults(runHistorySelfTests());
+    setSpendingResults(runSpendingControlSelfTests());
   };
 
   const parserPassedCount = results ? results.filter((r) => r.passed).length : 0;
   const moneyPassedCount = moneyResults ? moneyResults.filter((r) => r.passed).length : 0;
-  const passedCount = parserPassedCount + moneyPassedCount;
+  const historyPassedCount = historyResults ? historyResults.filter((r) => r.passed).length : 0;
+  const spendingPassedCount = spendingResults
+    ? spendingResults.filter((r) => r.passed).length
+    : 0;
+  const passedCount =
+    parserPassedCount + moneyPassedCount + historyPassedCount + spendingPassedCount;
   const totalCount =
     (results ? results.length : PARSER_SELF_TEST_CASES.length) +
-    (moneyResults ? moneyResults.length : MONEY_SELF_TEST_COUNT);
-  const hasRun = results !== null && moneyResults !== null;
+    (moneyResults ? moneyResults.length : MONEY_SELF_TEST_COUNT) +
+    (historyResults ? historyResults.length : HISTORY_SELF_TEST_COUNT) +
+    (spendingResults ? spendingResults.length : SPENDING_CONTROL_SELF_TEST_COUNT);
+  const hasRun =
+    results !== null &&
+    moneyResults !== null &&
+    historyResults !== null &&
+    spendingResults !== null;
   const allPassed = hasRun && passedCount === totalCount;
 
   return (
@@ -128,7 +202,7 @@ export function SettingsPage({
           Settings
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Money pots, budget, categories, favorites, CSV/JSON backups, Notes import, and account.
+          Money pots, budget, recurring bills, categories &amp; limits, favorites, CSV/JSON backups, and account.
         </p>
       </div>
 
@@ -221,6 +295,7 @@ export function SettingsPage({
         currentCycle={currentCycle}
         currentCycleExpenses={currentCycleExpenses}
         onRestoreSettings={onRestoreSettings}
+        onBackupExported={onBackupExported}
         onDataMutated={onDataMutated}
       />
 
@@ -241,19 +316,45 @@ export function SettingsPage({
         onSaveBudgetAndCycle={onSaveBudgetAndCycle}
       />
 
-      {/* Quick-add favorites (add/remove/reorder) */}
-      <FavoritesSettingsSection
-        favorites={settings.favorites}
+      {/* Recurring bills */}
+      <RecurringSettingsSection
+        bills={recurringBills}
+        evaluatedById={recurringEvaluatedById}
+        loading={loadingRecurring}
+        error={recurringError}
+        onRetry={onRetryRecurring}
         availableCategories={visibleCategories}
-        onSaveFavorites={onSaveFavorites}
+        activePots={activePots}
+        defaultPotId={moneyOverview.defaultPotId}
+        potNameById={potNameById}
+        onCreateBill={onCreateRecurringBill}
+        onUpdateBill={onUpdateRecurringBill}
+        onToggleBillActive={onToggleRecurringBillActive}
+        onDeleteBill={onDeleteRecurringBill}
       />
 
-      {/* Category list (add/rename/hide) */}
+      {/* Quick-add favorites (pinned + auto favorites) */}
+      <FavoritesSettingsSection
+        favorites={settings.favorites}
+        autoFavoritesEnabled={settings.autoFavoritesEnabled}
+        hiddenAutoFavorites={settings.hiddenAutoFavorites}
+        autoCandidates={autoFavoriteCandidates}
+        availableCategories={visibleCategories}
+        onSaveFavorites={onSaveFavorites}
+        onToggleAutoFavorites={onToggleAutoFavorites}
+        onPinAutoFavorite={onPinAutoFavorite}
+        onHideAutoFavorite={onHideAutoFavorite}
+        onUnhideAutoFavorite={onUnhideAutoFavorite}
+      />
+
+      {/* Category list & optional per-category budgets */}
       <CategorySettingsSection
         categories={settings.categories}
+        categoryBudgets={settings.categoryBudgets}
         onAddCategory={onAddCategory}
         onRenameCategory={onRenameCategory}
         onToggleCategoryHidden={onToggleCategoryHidden}
+        onSaveCategoryBudgets={onSaveCategoryBudgets}
       />
 
       {/* Remembered categories */}
@@ -387,7 +488,7 @@ export function SettingsPage({
                 Developer
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Verify {PARSER_SELF_TEST_CASES.length} parser cases and {MONEY_SELF_TEST_COUNT} money &amp; budget calculation cases directly in the browser.
+                Verify {PARSER_SELF_TEST_CASES.length} parser, {MONEY_SELF_TEST_COUNT} money, {HISTORY_SELF_TEST_COUNT} suggestions, and {SPENDING_CONTROL_SELF_TEST_COUNT} pace/budget/recurring checks directly in the browser.
               </p>
             </div>
           </div>
@@ -431,6 +532,106 @@ export function SettingsPage({
               <span data-testid="self-test-summary" className="text-sm font-semibold tabular-nums">
                 {passedCount} / {totalCount} passed
               </span>
+            </div>
+
+            {/* Spending Pace, Comparison, Category Budgets & Recurring */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Spending pace, category limits &amp; recurring ({spendingPassedCount} / {spendingResults.length})
+              </h3>
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                {spendingResults.map((result, index) => (
+                  <li
+                    key={result.id}
+                    className="p-3.5 bg-white dark:bg-slate-900/60 space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums mr-1.5">
+                          {index + 1}.
+                        </span>
+                        <span className="text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {result.label}
+                        </span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
+                          result.passed
+                            ? 'text-teal-700 dark:text-teal-400'
+                            : 'text-rose-700 dark:text-rose-400'
+                        }`}
+                      >
+                        {result.passed ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{result.passed ? 'Pass' : 'Fail'}</span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-3 text-xs text-slate-600 dark:text-slate-400">
+                      <p className="min-w-0 break-words">
+                        <span className="font-medium text-slate-500 dark:text-slate-400">Expected: </span>
+                        <span className="tabular-nums">{result.expectedSummary}</span>
+                      </p>
+                      <p className="min-w-0 break-words">
+                        <span className="font-medium text-slate-500 dark:text-slate-400">Actual: </span>
+                        <span className="tabular-nums">{result.actualSummary}</span>
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Smart Suggestions & Auto-Favorites */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Smart suggestions &amp; auto favorites ({historyPassedCount} / {historyResults.length})
+              </h3>
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                {historyResults.map((result, index) => (
+                  <li
+                    key={result.id}
+                    className="p-3.5 bg-white dark:bg-slate-900/60 space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums mr-1.5">
+                          {index + 1}.
+                        </span>
+                        <span className="text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {result.label}
+                        </span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
+                          result.passed
+                            ? 'text-teal-700 dark:text-teal-400'
+                            : 'text-rose-700 dark:text-rose-400'
+                        }`}
+                      >
+                        {result.passed ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{result.passed ? 'Pass' : 'Fail'}</span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-3 text-xs text-slate-600 dark:text-slate-400">
+                      <p className="min-w-0 break-words">
+                        <span className="font-medium text-slate-500 dark:text-slate-400">Expected: </span>
+                        <span className="tabular-nums">{result.expectedSummary}</span>
+                      </p>
+                      <p className="min-w-0 break-words">
+                        <span className="font-medium text-slate-500 dark:text-slate-400">Actual: </span>
+                        <span className="tabular-nums">{result.actualSummary}</span>
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
 
             {/* Money & Budget Calculations */}

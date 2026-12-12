@@ -64,6 +64,14 @@ export function useAuth(): AuthState {
   useEffect(() => {
     let active = true;
     const hadPendingRedirect = readPendingRedirectFlag();
+    let authStateReady = false;
+    let redirectCheckReady = !hadPendingRedirect;
+
+    const finishLoadingIfReady = () => {
+      if (active && authStateReady && redirectCheckReady) {
+        setLoading(false);
+      }
+    };
 
     // Always resolve any pending redirect sign-in on mount.
     void getRedirectResult(auth)
@@ -71,6 +79,7 @@ export function useAuth(): AuthState {
         if (!active) return;
         if (result?.user) {
           writePendingRedirectFlag(false);
+          setUser(result.user);
           setAuthError(null);
         } else if (hadPendingRedirect && !auth.currentUser) {
           writePendingRedirectFlag(false);
@@ -85,6 +94,10 @@ export function useAuth(): AuthState {
         if (!active) return;
         writePendingRedirectFlag(false);
         setAuthError(getFriendlyAuthError(error, isIosStandalone));
+      })
+      .finally(() => {
+        redirectCheckReady = true;
+        finishLoadingIfReady();
       });
 
     const unsubscribe = onAuthStateChanged(
@@ -92,16 +105,18 @@ export function useAuth(): AuthState {
       (nextUser) => {
         if (!active) return;
         setUser(nextUser);
-        setLoading(false);
         if (nextUser) {
           writePendingRedirectFlag(false);
           setAuthError(null);
         }
+        authStateReady = true;
+        finishLoadingIfReady();
       },
       (error) => {
         if (!active) return;
         setAuthError(getFriendlyAuthError(error, isIosStandalone));
-        setLoading(false);
+        authStateReady = true;
+        finishLoadingIfReady();
       }
     );
 

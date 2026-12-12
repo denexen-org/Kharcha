@@ -139,6 +139,52 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidRecurring(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'name',
+          'amountPaise',
+          'category',
+          'dayOfMonth',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'name',
+          'amountPaise',
+          'category',
+          'dayOfMonth',
+          'potId',
+          'active',
+          'lastLoggedCycle',
+          'lastSkippedCycle',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        data.amountPaise is int &&
+        data.amountPaise >= 1 &&
+        data.amountPaise <= 100000000 &&
+        isValidCategory(data.category) &&
+        data.dayOfMonth is int &&
+        data.dayOfMonth >= 1 &&
+        data.dayOfMonth <= 31 &&
+        (!('potId' in data) || isValidId(data.potId)) &&
+        data.active is bool &&
+        (!('lastLoggedCycle' in data) || isValidIsoDate(data.lastLoggedCycle)) &&
+        (!('lastSkippedCycle' in data) || isValidIsoDate(data.lastSkippedCycle)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidSettings(data, uid) {
       return data.keys().hasAll([
           'uid',
@@ -155,10 +201,15 @@ service cloud.firestore {
           'monthlyBudgetPaise',
           'cycleStartDay',
           'categories',
+          'categoryBudgets',
           'favorites',
+          'autoFavoritesEnabled',
+          'hiddenAutoFavorites',
           'categoryRules',
           'learnedCategories',
           'learnedPots',
+          'lastBackupAt',
+          'backupNudgeSnoozedUntil',
           'setupCompleted',
           'createdAt',
           'updatedAt'
@@ -178,15 +229,31 @@ service cloud.firestore {
           data.categories.size() <= 40 &&
           (data.categories.size() == 0 || data.categories[0] is map)
         )) &&
+        (!('categoryBudgets' in data) || (
+          data.categoryBudgets is map &&
+          data.categoryBudgets.size() <= 40
+        )) &&
         data.favorites is list &&
         data.favorites.size() <= 30 &&
         (data.favorites.size() == 0 || data.favorites[0] is map) &&
+        (!('autoFavoritesEnabled' in data) || data.autoFavoritesEnabled is bool) &&
+        (!('hiddenAutoFavorites' in data) || (
+          data.hiddenAutoFavorites is list &&
+          data.hiddenAutoFavorites.size() <= 100 &&
+          (data.hiddenAutoFavorites.size() == 0 || (
+            data.hiddenAutoFavorites[0] is string &&
+            data.hiddenAutoFavorites[0].size() >= 1 &&
+            data.hiddenAutoFavorites[0].size() <= 60
+          ))
+        )) &&
         data.categoryRules is list &&
         data.categoryRules.size() <= 100 &&
         (data.categoryRules.size() == 0 || data.categoryRules[0] is map) &&
         data.learnedCategories is map &&
         data.learnedCategories.size() <= 200 &&
         (!('learnedPots' in data) || (data.learnedPots is map && data.learnedPots.size() <= 200)) &&
+        (!('lastBackupAt' in data) || isValidIsoDate(data.lastBackupAt)) &&
+        (!('backupNudgeSnoozedUntil' in data) || isValidIsoDate(data.backupNudgeSnoozedUntil)) &&
         (!('setupCompleted' in data) || data.setupCompleted is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -261,6 +328,35 @@ service cloud.firestore {
       allow delete: if isAllowedOwner(uid) && isValidId(uid) && isValidId(movementId);
     }
 
+    match /users/{uid}/recurring/{recurringId} {
+      allow get: if isAllowedOwner(uid) && isValidId(uid) && isValidId(recurringId);
+      allow list: if isAllowedOwner(uid) && isValidId(uid);
+
+      allow create: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(recurringId) &&
+        isValidRecurring(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAllowedOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(recurringId) &&
+        isValidRecurring(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'amountPaise', 'category', 'dayOfMonth', 'potId', 'active', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastLoggedCycle', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastSkippedCycle', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastLoggedCycle', 'lastSkippedCycle', 'updatedAt'])
+        );
+
+      allow delete: if isAllowedOwner(uid) && isValidId(uid) && isValidId(recurringId);
+    }
+
     match /users/{uid}/settings/{settingId} {
       allow get: if isAllowedOwner(uid) && isValidId(uid) && settingId == 'main';
       allow list: if false;
@@ -286,9 +382,18 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudgetPaise', 'cycleStartDay', 'setupCompleted', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['setupCompleted', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryBudgets', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'favorites', 'categoryRules', 'learnedCategories', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'categoryBudgets', 'favorites', 'categoryRules', 'learnedCategories', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['favorites', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['autoFavoritesEnabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['hiddenAutoFavorites', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['favorites', 'hiddenAutoFavorites', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['autoFavoritesEnabled', 'hiddenAutoFavorites', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['categoryRules', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastBackupAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['backupNudgeSnoozedUntil', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastBackupAt', 'backupNudgeSnoozedUntil', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudgetPaise', 'cycleStartDay', 'categories', 'favorites', 'categoryRules', 'learnedCategories', 'setupCompleted', 'updatedAt'])
         );
 

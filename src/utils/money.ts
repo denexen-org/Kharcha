@@ -23,3 +23,11 @@ export function formatInr(amountPaise: number): string {
 
   return `${isNegative ? '-' : ''}₹${formatted}`;
 }
+
+/**
+ * Converts integer paise into a plain numeric input string (e.g. 1250 -> "12.50", 50000 -> "500").
+ */
+export function paiseToRupeesInput(amountPaise: number): string {
+  const safePaise = Number.isFinite(amountPaise) ? Math.round(amountPaise) : 0;
+  return safePaise % 100 === 0 ? String(safePaise / 100) : (safePaise / 100).toFixed(2);
+}

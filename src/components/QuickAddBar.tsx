@@ -1,7 +1,20 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AlertTriangle, Plus } from 'lucide-react';
 import type { CategoryRule, LearnedCategoryMap } from '../types/models';
-import { formatItemName, MAX_ITEM_LENGTH, parseExpense, type ParsedExpenseSuccess } from '../lib/parseExpense';
+import {
+  formatItemName,
+  MAX_ITEM_LENGTH,
+  parseExpense,
+  type ParsedExpenseSuccess,
+} from '../lib/parseExpense';
+import {
+  buildSuggestedInputValue,
+  extractQuickAddSuggestionContext,
+  formatSuggestionLabel,
+  matchSmartSuggestions,
+  SMART_SUGGESTION_MAX_RESULTS,
+  type HistoryItemStat,
+} from '../lib/historySuggestions';
 import {
   isDateMoreThanOneDayInFuture,
   isValidIsoDate,
@@ -14,6 +27,7 @@ interface QuickAddBarProps {
   selectedDate: string;
   categoryRules: CategoryRule[];
   learnedCategories: LearnedCategoryMap;
+  historyStats90d?: HistoryItemStat[];
   onDateChange: (date: string) => void;
   onAddExpense: (parsed: ParsedExpenseSuccess) => void;
   onOpenManualAdd: (options?: { initialItem?: string; focusField?: 'item' | 'amount' }) => void;
@@ -24,6 +38,7 @@ export function QuickAddBar({
   selectedDate,
   categoryRules,
   learnedCategories,
+  historyStats90d = [],
   onDateChange,
   onAddExpense,
   onOpenManualAdd,
@@ -31,22 +46,97 @@ export function QuickAddBar({
   const [inputValue, setInputValue] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<ParsedExpenseSuccess | null>(null);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
+  const suggestionsRef = useRef<HTMLUListElement>(null);
+  const blurTimerRef = useRef<number | null>(null);
+
+  const clearBlurTimer = () => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearBlurTimer();
+    };
+  }, []);
 
   const isFutureDateWarning = isDateMoreThanOneDayInFuture(selectedDate, todayDate);
 
+  const suggestionContext = useMemo(
+    () => extractQuickAddSuggestionContext(inputValue),
+    [inputValue]
+  );
+
+  const suggestions = useMemo(
+    () => matchSmartSuggestions(historyStats90d, inputValue, SMART_SUGGESTION_MAX_RESULTS),
+    [historyStats90d, inputValue]
+  );
+
+  const showSuggestions =
+    isInputFocused &&
+    !suggestionsDismissed &&
+    !pendingConfirmation &&
+    suggestions.length > 0;
+
   const commitExpense = (parsed: ParsedExpenseSuccess) => {
+    clearBlurTimer();
     onAddExpense(parsed);
     setInputValue('');
     setErrorMessage(null);
     setPendingConfirmation(null);
+    setSuggestionsDismissed(false);
+    setHighlightedIndex(-1);
     requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
   };
 
+  const handlePickSuggestion = (suggestion: HistoryItemStat) => {
+    clearBlurTimer();
+    const nextValue = buildSuggestedInputValue(suggestion, inputValue);
+    setInputValue(nextValue);
+    setErrorMessage(null);
+    setPendingConfirmation(null);
+    setSuggestionsDismissed(true);
+    setHighlightedIndex(-1);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextValue.length, nextValue.length);
+      }
+    });
+  };
+
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (!showSuggestions) return;
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setHighlightedIndex((prev) => (prev + 1) % suggestions.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setHighlightedIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      setSuggestionsDismissed(true);
+      setHighlightedIndex(-1);
+    } else if (event.key === 'Enter' && highlightedIndex >= 0 && highlightedIndex < suggestions.length) {
+      event.preventDefault();
+      handlePickSuggestion(suggestions[highlightedIndex]);
+    }
+  };
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setSuggestionsDismissed(true);
+    setHighlightedIndex(-1);
 
     if (!isValidIsoDate(selectedDate)) {
       setPendingConfirmation(null);
@@ -112,10 +202,38 @@ export function QuickAddBar({
               type="text"
               inputMode="text"
               autoComplete="off"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={showSuggestions}
+              aria-controls={showSuggestions ? 'quick-add-suggestions' : undefined}
+              aria-activedescendant={
+                showSuggestions && highlightedIndex >= 0
+                  ? `quick-add-suggestion-${highlightedIndex}`
+                  : undefined
+              }
               value={inputValue}
-              onFocus={(event) => keepInputVisibleOnMobile(event.currentTarget)}
+              onFocus={(event) => {
+                clearBlurTimer();
+                setIsInputFocused(true);
+                keepInputVisibleOnMobile(event.currentTarget);
+              }}
+              onBlur={(event) => {
+                const nextFocused = event.relatedTarget as Node | null;
+                if (nextFocused && suggestionsRef.current?.contains(nextFocused)) {
+                  return;
+                }
+                clearBlurTimer();
+                blurTimerRef.current = window.setTimeout(() => {
+                  setIsInputFocused(false);
+                  setHighlightedIndex(-1);
+                  blurTimerRef.current = null;
+                }, 120);
+              }}
+              onKeyDown={handleInputKeyDown}
               onChange={(event) => {
                 setInputValue(event.target.value);
+                setSuggestionsDismissed(false);
+                setHighlightedIndex(-1);
                 if (errorMessage) setErrorMessage(null);
                 if (pendingConfirmation) setPendingConfirmation(null);
               }}
@@ -134,6 +252,56 @@ export function QuickAddBar({
             <span>Add</span>
           </button>
         </div>
+
+        {showSuggestions && (
+          <ul
+            ref={suggestionsRef}
+            id="quick-add-suggestions"
+            role="listbox"
+            aria-label="Recent item suggestions"
+            data-testid="quick-add-suggestions"
+            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-sm"
+          >
+            {suggestions.map((suggestion, index) => {
+              const isHighlighted = index === highlightedIndex;
+              const suggestionText = formatSuggestionLabel(suggestion);
+              return (
+                <li
+                  key={suggestion.key}
+                  id={`quick-add-suggestion-${index}`}
+                  role="option"
+                  aria-selected={isHighlighted}
+                >
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onPointerDown={(event) => {
+                      clearBlurTimer();
+                      if (event.pointerType === 'mouse') {
+                        event.preventDefault();
+                      }
+                    }}
+                    onClick={() => handlePickSuggestion(suggestion)}
+                    className={`w-full min-h-[44px] px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                      isHighlighted
+                        ? 'bg-teal-50 dark:bg-teal-950/60'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900'
+                    }`}
+                  >
+                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate tabular-nums">
+                      {suggestionText}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0 truncate max-w-[40%]">
+                      {suggestionContext.hasUserAmount
+                        ? 'Keeps your amount'
+                        : suggestion.category}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 cursor-pointer focus-within:border-teal-600 dark:focus-within:border-teal-400 focus-within:ring-2 focus-within:ring-teal-600/20">

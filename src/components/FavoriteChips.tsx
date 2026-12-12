@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FavoriteItem } from '../types/models';
+import type { DisplayFavoriteChip } from '../lib/historySuggestions';
 import { formatInr } from '../utils/money';
 import {
   FAVORITE_DOUBLE_TAP_COOLDOWN_MS,
@@ -7,8 +7,8 @@ import {
 } from '../lib/validation';
 
 interface FavoriteChipsProps {
-  favorites: FavoriteItem[];
-  onSelectFavorite: (favorite: FavoriteItem) => void;
+  favorites: DisplayFavoriteChip[];
+  onSelectFavorite: (favorite: DisplayFavoriteChip) => void;
 }
 
 export function FavoriteChips({ favorites, onSelectFavorite }: FavoriteChipsProps) {
@@ -25,7 +25,7 @@ export function FavoriteChips({ favorites, onSelectFavorite }: FavoriteChipsProp
     };
   }, []);
 
-  const handleChipClick = (favorite: FavoriteItem) => {
+  const handleChipClick = (favorite: DisplayFavoriteChip) => {
     const allowed = shouldAllowFavoriteTap(
       lastTapByIdRef.current,
       favorite.id,
@@ -62,7 +62,10 @@ export function FavoriteChips({ favorites, onSelectFavorite }: FavoriteChipsProp
         </span>
       </div>
 
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap sm:overflow-visible">
+      <div
+        data-testid="favorite-chips-row"
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap sm:overflow-visible"
+      >
         {favorites.map((favorite) => {
           const priceLabel = formatInr(favorite.defaultAmountPaise);
           const isCoolingDown = recentlyTappedId === favorite.id;
@@ -70,12 +73,15 @@ export function FavoriteChips({ favorites, onSelectFavorite }: FavoriteChipsProp
             <button
               key={favorite.id}
               type="button"
+              data-chip-kind={favorite.isAuto ? 'auto' : 'pinned'}
               onClick={() => handleChipClick(favorite)}
               aria-label={`Add ${favorite.label} ${priceLabel}`}
               className={`min-h-[44px] px-3.5 py-2 inline-flex items-center gap-2 rounded-xl border active:scale-[0.98] whitespace-nowrap shrink-0 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 ${
                 isCoolingDown
                   ? 'border-teal-600 dark:border-teal-400 bg-teal-50/70 dark:bg-teal-950/50'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-600 dark:hover:border-teal-400 hover:bg-teal-50/50 dark:hover:bg-teal-950/30'
+                  : favorite.isAuto
+                    ? 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/70 hover:border-teal-600 dark:hover:border-teal-400 hover:bg-teal-50/50 dark:hover:bg-teal-950/30'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-600 dark:hover:border-teal-400 hover:bg-teal-50/50 dark:hover:bg-teal-950/30'
               }`}
             >
               <span className="text-sm font-medium text-slate-900 dark:text-slate-100">

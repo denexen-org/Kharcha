@@ -12,10 +12,12 @@ import {
 import type { BudgetCycleRange } from '../utils/dates';
 import { formatInr } from '../utils/money';
 import type { CombinedBudgetAndMoneyMetrics } from '../lib/moneyPots';
+import type { SpendingPaceEstimate } from '../lib/spendingInsights';
 
 interface BudgetCardProps {
   cycle: BudgetCycleRange;
   metrics: CombinedBudgetAndMoneyMetrics;
+  spendingPace?: SpendingPaceEstimate | null;
   onOpenSettings: () => void;
   onOpenMoney: () => void;
   onOpenHowCalculated: () => void;
@@ -24,6 +26,7 @@ interface BudgetCardProps {
 export function BudgetCard({
   cycle,
   metrics,
+  spendingPace = null,
   onOpenSettings,
   onOpenMoney,
   onOpenHowCalculated,
@@ -359,6 +362,51 @@ export function BudgetCard({
                   {limitedByBalance ? 'Limited by your balance' : 'Calculated'}
                 </p>
               </div>
+            </div>
+          )}
+
+          {/* Spending pace estimate (hidden in first 3 days of a cycle) */}
+          {spendingPace?.visible && (
+            <div
+              data-testid="budget-spending-pace"
+              className={`rounded-xl border px-3 py-2.5 space-y-1 ${
+                spendingPace.status === 'over'
+                  ? 'border-rose-200/90 dark:border-rose-800/70 bg-rose-50/50 dark:bg-rose-950/30'
+                  : 'border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
+              }`}
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                  At this pace: {formatInr(spendingPace.projectedTotalPaise)} by cycle end
+                </p>
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  <TrendingUp className="w-3 h-3" aria-hidden="true" />
+                  <span>Estimate</span>
+                </span>
+              </div>
+              <p
+                className={`text-xs font-medium tabular-nums flex items-center gap-1.5 ${
+                  spendingPace.status === 'over'
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-teal-700 dark:text-teal-400'
+                }`}
+              >
+                {spendingPace.status === 'over' ? (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {spendingPace.status === 'over'
+                    ? `About ${formatInr(spendingPace.deltaFromBudgetPaise)} over budget`
+                    : spendingPace.status === 'under'
+                      ? `About ${formatInr(Math.abs(spendingPace.deltaFromBudgetPaise))} under budget`
+                      : 'Right on budget'}
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                Based on {formatInr(spendingPace.typicalDailyPaise)}/day typical spend (last 14 days, excl. Rent &amp; Bills &amp; &gt;₹1,000).
+              </p>
             </div>
           )}
 
